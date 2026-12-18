@@ -1502,7 +1502,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'Escape') { goMenu(); return; }
-  if (allDoneT > 2.5 && ['Space', 'Enter', 'KeyW', 'ArrowUp'].includes(e.code)) startGame(mode);
+  if (allDoneT > 2.5 && ['Space', 'Enter', 'KeyS', 'ArrowDown'].includes(e.code)) startGame(mode);
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; pointers.clear(); });
@@ -1545,21 +1545,22 @@ function gatherInput() {
   for (const a of pointers.values()) ptr[a.pl][a.act] = true;
   if (mode === 1) {
     players[0].input = {
-      flap: !!(keys.Space || keys.KeyW || keys.ArrowUp || ptr[0].flap),
-      dive: !!(keys.ArrowDown || keys.KeyS || ptr[0].dive),
+      // wie im Flugzeug: ziehen (runter) = steigen, drücken (hoch) = Sturzflug
+      flap: !!(keys.Space || keys.KeyS || keys.ArrowDown || ptr[0].flap),
+      dive: !!(keys.ArrowUp || keys.KeyW || ptr[0].dive),
       left: !!(keys.ArrowLeft || keys.KeyA || ptr[0].left),
       right: !!(keys.ArrowRight || keys.KeyD || ptr[0].right)
     };
   } else {
     players[0].input = {
-      flap: !!(keys.KeyW || keys.Space || ptr[0].flap),
-      dive: !!(keys.KeyS || ptr[0].dive),
+      flap: !!(keys.KeyS || keys.Space || ptr[0].flap),
+      dive: !!(keys.KeyW || ptr[0].dive),
       left: !!(keys.KeyA || ptr[0].left),
       right: !!(keys.KeyD || ptr[0].right)
     };
     players[1].input = {
-      flap: !!(keys.ArrowUp || ptr[1].flap),
-      dive: !!(keys.ArrowDown || ptr[1].dive),
+      flap: !!(keys.ArrowDown || ptr[1].flap),
+      dive: !!(keys.ArrowUp || ptr[1].dive),
       left: !!(keys.ArrowLeft || ptr[1].left),
       right: !!(keys.ArrowRight || ptr[1].right)
     };
