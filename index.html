@@ -51,6 +51,10 @@ const OMEGA = 2.4;          // Kreis-Geschwindigkeit (rad/s)
 const FLAP_COST = 18;       // Energie pro Sekunde Flügelschlagen
 const BUG_ENERGY = 22;      // Energie pro Insekt
 const REST_RATE = 38;       // Energie pro Sekunde auf dem Baum
+const LOW_ENERGY = 25;      // darunter landet der Vogel am Boden statt abzustürzen
+const PECK_ENERGY = 8;      // Energie pro Picken
+const SUPER_TIME = 12;      // Sekunden unbegrenzte Energie (böser Schmetterling)
+const HARD_HIT = 30;        // Energieverlust durch harten Schmetterling
 
 const FONT = '"Comic Sans MS", "Chalkboard SE", "Trebuchet MS", "Arial Rounded MT Bold", sans-serif';
 
@@ -136,6 +140,10 @@ const sfx = {
   land()  { tone(1800, 2600, 0.08, 'sine', 0.08); tone(2000, 2900, 0.08, 'sine', 0.08, 0.12); },
   take()  { tone(500, 900, 0.15, 'triangle', 0.08); },
   bump()  { tone(320, 140, 0.35, 'triangle', 0.15); tone(260, 120, 0.3, 'triangle', 0.1, 0.18); },
+  peck()  { tone(1300, 900, 0.06, 'square', 0.05); },
+  super() { [523, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, f * 1.03, 0.16, 'triangle', 0.11, i * 0.07)); },
+  clonk() { tone(190, 90, 0.25, 'square', 0.1); tone(120, 70, 0.2, 'triangle', 0.1, 0.05); },
+  ping()  { tone(1500, 2200, 0.15, 'triangle', 0.08); },
   goodie(){ [784, 988, 1175, 1568].forEach((f, i) => tone(f, f * 1.02, 0.14, 'sine', 0.1, i * 0.06)); },
   trick() { tone(400, 1200, 0.5, 'triangle', 0.1); tone(600, 1800, 0.4, 'sine', 0.06, 0.15); },
   win()   { [523, 659, 784, 1047].forEach((f, i) => tone(f, f * 1.01, 0.25, 'triangle', 0.13, i * 0.13)); }
@@ -229,6 +237,15 @@ function makeBugs() {
       c: BUG_COLS[Math.floor(r() * BUG_COLS.length)],
       alive: true
     });
+  }
+  // böse Schmetterlinge (selten): fressen -> unbegrenzte Energie
+  const r2 = rng(555);
+  for (let x = 3600; x < LEVEL_LEN - 600; x += 3400 + r2() * 1600) {
+    arr.push({ hx: x, hy: 150 + r2() * (groundY(x) - 330), p: r2() * TAU, a: 1.6 + r2(), b: 2 + r2(), kind: 2, c: '#6a2c9a', alive: true });
+  }
+  // harte Schmetterlinge: nicht essbar, ausweichen!
+  for (let x = 2600; x < LEVEL_LEN - 400; x += 1300 + r2() * 1100) {
+    arr.push({ hx: x, hy: 150 + r2() * (groundY(x) - 280), p: r2() * TAU, a: 0.5 + r2() * 0.4, b: 0.7 + r2() * 0.5, kind: 3, c: '#9aa4ad', alive: true, hit: 0 });
   }
   return arr;
 }
@@ -357,9 +374,10 @@ function makePlayer(id) {
     state: 'perched', tree: 0, tx: 0, ty: 0, restT: 0, restNeed: 2,
     phase: 0, circDir: 0, wingT: 0, flapping: false, diving: false,
     bumpT: 0, doneT: 0, emptyFlash: 0, blink: 0,
-    noLand: -1, prevFlap: true, prevTurn: 0, prevTrick: false,
+    noLand: -1, prevFlap: true, prevTurn: 0, prevTrick: false, prevPeck: false, prevDive: false,
+    superT: 0, peckT: 0, pushed: 0,
     tricks: [], trick: null,
-    input: { flap: false, left: false, right: false, dive: false, trick: false }
+    input: { flap: false, left: false, right: false, dive: false, trick: false, peck: false }
   };
 }
 
@@ -383,6 +401,8 @@ function resetPlayer(p) {
   p.blink = 0;
   p.tricks = [];
   p.trick = null;
+  p.superT = 0;
+  p.peckT = 0;
 }
 
 function resetLevel() {
@@ -437,6 +457,10 @@ function respawnNear(p) {
 
 function spawnFx(x, y, kind, c) {
   const burst = kind === 'burst';
+  if (kind === 'seed') {
+    fx.push({ x, y, vx: (Math.random() - 0.5) * 160, vy: -120 - Math.random() * 120, g: 600, life: 0, max: 0.6, r: 4, c: '#c58a3a', seed: true });
+    return;
+  }
   if (kind === 'trail') {
     fx.push({ x, y, vx: 0, vy: 0, life: 0, max: 0.7, r: 7, c });
     return;
@@ -475,6 +499,12 @@ function updatePlayer(p, dt) {
   p.prevTurn = turnKey;
   const trickPressed = inp.trick && !p.prevTrick;
   p.prevTrick = inp.trick;
+  // Picken: Picktaste, oder am Boden auch die Sturzflug-Taste
+  const peckPressed = (inp.peck && !p.prevPeck) || (inp.dive && !p.prevDive);
+  p.prevPeck = inp.peck;
+  p.prevDive = inp.dive;
+  if (p.superT > 0) { p.superT -= dt; p.energy = 100; }
+  if (p.pushed > 0) p.pushed -= dt;
   if (p.emptyFlash > 0) p.emptyFlash -= dt;
   if (p.blink > 0) p.blink -= dt;
 
@@ -490,6 +520,27 @@ function updatePlayer(p, dt) {
       if (Math.random() < dt * 9) spawnFx(p.x + (Math.random() - 0.5) * 60, p.y - 5, 'spark');
     }
     if ((pressed && p.restT > 0.35) || (p.energy >= 100 && p.restT > p.restNeed)) takeoff(p);
+    return;
+  }
+
+  // --- am Boden sitzen und Körner picken ---
+  if (p.state === 'ground') {
+    p.y = groundY(p.x) - 18;
+    p.restT += dt;
+    p.flapping = false;
+    p.diving = false;
+    if (p.peckT > 0) p.peckT -= dt;
+    if (peckPressed && p.peckT < 0.12) {
+      p.peckT = 0.2;
+      p.energy = Math.min(100, p.energy + PECK_ENERGY);
+      for (let i = 0; i < 5; i++) spawnFx(p.x + 40, p.y + 20, 'seed');
+      sfx.peck();
+    }
+    if ((pressed && p.energy >= 15 && p.restT > 0.3) || (p.energy >= 100 && p.peckT <= 0)) {
+      p.state = 'fly';
+      p.vy = -230;
+      sfx.take();
+    }
     return;
   }
 
@@ -542,7 +593,7 @@ function updatePlayer(p, dt) {
   if (flapping) {
     p.vy -= 600 * dt;
     if (p.vy < -200) p.vy = -200;
-    p.energy = Math.max(0, p.energy - FLAP_COST * dt);
+    if (p.superT <= 0) p.energy = Math.max(0, p.energy - FLAP_COST * dt);
     p.wingT += dt * 17;
   } else if (diving) {
     // Sturzflug: steil nach unten, kurz über dem Boden fängt er sich etwas ab
@@ -584,15 +635,46 @@ function updatePlayer(p, dt) {
 
   catchFood(p);
   if (p.x >= LEVEL_LEN) { finishPlayer(p); return; }
-  if (p.y + 18 >= groundY(p.x)) bumpGround(p);
+  if (p.y + 18 >= groundY(p.x)) touchGround(p);
 }
 
 function catchFood(p) {
+  if (p.superT > 0 && Math.random() < 0.5) spawnFx(p.x - 20, p.y + 5, 'trail', RAINBOW[Math.floor(T * 12) % 6]);
   for (const b of bugs) {
     if (!b.alive) continue;
     const q = bugPos(b);
     const dx = q.x - p.x, dy = q.y - p.y;
-    if (dx * dx + dy * dy < 54 * 54) {
+    const rad = b.kind === 2 ? 64 : b.kind === 3 ? 50 : 54;
+    if (dx * dx + dy * dy >= rad * rad) continue;
+    if (b.kind === 3) {
+      // harter Schmetterling: nicht essbar
+      if (p.superT > 0) {
+        // mit unbegrenzter Energie prallt er einfach weg
+        b.alive = false;
+        for (let i = 0; i < 12; i++) spawnFx(q.x, q.y, 'burst', i % 2 ? '#cfd6dc' : '#ffe14d');
+        sfx.ping();
+      } else if (p.blink <= 0) {
+        p.energy = Math.max(0, p.energy - HARD_HIT);
+        p.blink = 1.2;
+        p.vy = Math.max(p.vy, 120);
+        p.circDir = 0;
+        p.phase = 0;
+        p.emptyFlash = 0.8;
+        for (let i = 0; i < 10; i++) spawnFx(q.x, q.y, 'burst', '#8d969f');
+        sfx.clonk();
+      }
+      continue;
+    }
+    if (b.kind === 2) {
+      // böser Schmetterling: unbegrenzte Energie!
+      b.alive = false;
+      p.superT = SUPER_TIME;
+      p.energy = 100;
+      for (let i = 0; i < 20; i++) spawnFx(q.x, q.y, 'burst', RAINBOW[i % 6]);
+      sfx.super();
+      continue;
+    }
+    {
       b.alive = false;
       p.energy = Math.min(100, p.energy + BUG_ENERGY);
       for (let i = 0; i < 10; i++) spawnFx(q.x, q.y, 'burst', i % 2 ? '#ffe14d' : b.c);
@@ -621,6 +703,23 @@ function finishPlayer(p) {
   p.trick = null;
   for (let i = 0; i < 16; i++) spawnFx(p.x, p.y, 'burst', i % 2 ? '#ffd21f' : p.pal.ui);
   sfx.win();
+}
+
+// Bodenberührung: mit wenig Energie sanft landen und picken, sonst plumpsen
+function touchGround(p) {
+  if (p.energy < LOW_ENERGY && p.superT <= 0) {
+    p.state = 'ground';
+    p.y = groundY(p.x) - 18;
+    p.vy = 0;
+    p.phase = 0;
+    p.circDir = 0;
+    p.flapping = false;
+    p.diving = false;
+    p.trick = null;
+    p.restT = 0;
+    p.peckT = 0;
+    sfx.land();
+  } else bumpGround(p);
 }
 
 function bumpGround(p) {
@@ -674,7 +773,7 @@ function updateTrick(p, dt) {
     for (let i = 0; i < 14; i++) spawnFx(p.x, p.y, 'burst', RAINBOW[i % 6]);
   }
   if (p.x >= LEVEL_LEN) { finishPlayer(p); return; }
-  if (p.y + 18 >= groundY(p.x)) bumpGround(p);
+  if (p.y + 18 >= groundY(p.x)) touchGround(p);
 }
 
 // Zweispieler: niemand bremst den anderen aus. Die Kamera folgt dem
@@ -684,6 +783,7 @@ function keepTogether() {
   for (const p of players) {
     if (p.state === 'fly' && p.x < minX) p.x = minX;
     if (p.state === 'perched' && p.tx < cam.x + 70) { p.tx = p.x = Math.max(p.x, minX); takeoff(p); }
+    if (p.state === 'ground' && p.x < minX) { p.x = minX; p.pushed = 0.2; }   // hüpft mit
   }
 }
 
@@ -693,7 +793,8 @@ function updateFx(dt) {
     f.life += dt;
     f.x += f.vx * dt;
     f.y += f.vy * dt;
-    f.vx *= 0.96; f.vy *= 0.96;
+    if (f.g) f.vy += f.g * dt;
+    else { f.vx *= 0.96; f.vy *= 0.96; }
     if (f.life > f.max) fx.splice(i, 1);
   }
   for (const c of conf) {
@@ -916,7 +1017,10 @@ function birdPose(p) {
     theta: 0.12 + Math.sin(T * 2.2 + p.id) * 0.04,
     fold: 0, legs: false, depth
   };
-  if (p.state === 'perched' || p.state === 'bump' || (p.state === 'done' && !p.flapping)) {
+  if (p.state === 'ground') {
+    pose.fold = 1; pose.theta = -1.2; pose.legs = true;
+    if (p.peckT > 0) pose.pitch = -0.95 * Math.sin(Math.PI * (1 - p.peckT / 0.2));
+  } else if (p.state === 'perched' || p.state === 'bump' || (p.state === 'done' && !p.flapping)) {
     pose.fold = 1; pose.theta = -1.2; pose.legs = true;
   } else if (p.flapping) {
     pose.theta = 0.25 + Math.sin(p.wingT) * 0.85;
@@ -951,6 +1055,14 @@ function drawPlayer(p) {
     E(p.x, gy + 4, 34 * k * pose.sc, 8 * k, 'rgba(0,60,0,' + (0.22 * k) + ')');
   }
 
+  if (p.state === 'ground' && p.pushed > 0) y -= Math.abs(Math.sin(T * 14)) * 10;
+  // unbegrenzte Energie: der Vogel leuchtet
+  if (p.superT > 0) {
+    const pulse = 1 + 0.08 * Math.sin(T * 10);
+    const fadeOut = p.superT < 2 && Math.floor(T * 8) % 2 ? 0.4 : 1;
+    C(p.x, y, 62 * pulse, 'rgba(255,240,120,' + 0.25 * fadeOut + ')');
+    C(p.x, y, 46 * pulse, 'rgba(255,255,200,' + 0.3 * fadeOut + ')');
+  }
   if (p.blink > 0) pose.alpha = 0.45 + 0.55 * (Math.floor(T * 10) % 2);
   pose.dizzy = p.state === 'bump';
   drawBird(p.x, y, pose);
@@ -960,6 +1072,18 @@ function drawPlayer(p) {
       const a = T * 4 + i * TAU / 3;
       star(p.x + 22 + Math.cos(a) * 30, y - 38 + Math.sin(a) * 9, 9, '#ffd21f');
     }
+  }
+  // am Boden: Bläschen mit Körnern zeigt, dass man picken kann
+  if (p.state === 'ground' && p.energy < 100) {
+    const bx = p.x + 34, by = y - 62 + Math.sin(T * 4) * 4, sc = 1 + 0.08 * Math.sin(T * 6);
+    C(p.x + 18, y - 30, 4, 'rgba(255,255,255,0.9)');
+    C(p.x + 25, y - 40, 6, 'rgba(255,255,255,0.9)');
+    C(bx, by, 22 * sc, 'rgba(255,255,255,0.92)');
+    for (const [dx, dy, a] of [[-7, 3, 0.4], [6, 4, -0.5], [0, -5, 1.2]]) E(bx + dx, by + dy, 5, 3.2, '#c58a3a', a);
+    ctx.fillStyle = '#ff9f1a';
+    ctx.beginPath();
+    ctx.moveTo(bx - 4, by + 26); ctx.lineTo(bx + 4, by + 26); ctx.lineTo(bx, by + 36);
+    ctx.closePath(); ctx.fill();
   }
   // Trick bereit: zwei Regenbogen-Sterne kreisen um den Vogel
   if (p.state === 'fly' && p.tricks.length && !p.trick) {
@@ -1204,6 +1328,8 @@ function drawNest(front) {
 }
 
 function drawBug(b) {
+  if (b.kind === 2) { drawEvilBug(b); return; }
+  if (b.kind === 3) { drawHardBug(b); return; }
   const q = bugPos(b);
   ctx.save();
   ctx.translate(q.x, q.y);
@@ -1241,6 +1367,88 @@ function drawBug(b) {
     C(12, -1, 6, '#333');
     C(14, -3, 2, '#fff');
   }
+  ctx.restore();
+}
+
+// böser Schmetterling: groß, dunkellila, grimmig - aber lecker!
+function drawEvilBug(b) {
+  const q = bugPos(b);
+  ctx.save();
+  ctx.translate(q.x, q.y);
+  ctx.scale(1.9, 1.9);
+  C(0, 0, 26, 'rgba(255,60,160,0.18)');
+  const flap = Math.abs(Math.sin(T * 9 + b.p));
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.scale(side * (0.25 + 0.75 * flap), 1);
+    ctx.fillStyle = '#4b1f73';
+    ctx.beginPath();
+    ctx.moveTo(2, -2); ctx.lineTo(22, -20); ctx.lineTo(18, -6); ctx.lineTo(25, -2); ctx.lineTo(4, 2);
+    ctx.closePath(); ctx.fill();
+    E(11, 9, 9, 7, '#4b1f73', 0.4);
+    C(13, -9, 4, '#ff3fa4');
+    C(10, 9, 3, '#ff3fa4');
+    ctx.restore();
+  }
+  E(0, 1, 3.8, 11, '#1d0d2b');
+  C(0, -9, 5.5, '#1d0d2b');
+  // grimmiges Gesicht
+  C(-2.2, -9.5, 1.8, '#ff3030');
+  C(2.2, -9.5, 1.8, '#ff3030');
+  ctx.strokeStyle = '#ff9bd0';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(-4, -13.5); ctx.lineTo(-0.8, -11.8);
+  ctx.moveTo(4, -13.5); ctx.lineTo(0.8, -11.8);
+  ctx.stroke();
+  ctx.strokeStyle = '#1d0d2b';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-1.5, -14); ctx.lineTo(-6, -21); ctx.lineTo(-8, -19);
+  ctx.moveTo(1.5, -14); ctx.lineTo(6, -21); ctx.lineTo(8, -19);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// harter Schmetterling: aus Metall, nicht essbar - ausweichen!
+function drawHardBug(b) {
+  const q = bugPos(b);
+  ctx.save();
+  ctx.translate(q.x, q.y);
+  ctx.scale(1.55, 1.55);
+  const flap = Math.abs(Math.sin(T * 5 + b.p));
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.scale(side * (0.45 + 0.55 * flap), 1);
+    const g = ctx.createLinearGradient(0, -18, 20, 14);
+    g.addColorStop(0, '#e9eef2');
+    g.addColorStop(0.5, '#9aa4ad');
+    g.addColorStop(1, '#5d6670');
+    ctx.fillStyle = g;
+    ctx.strokeStyle = '#3f464d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(2, -3); ctx.lineTo(13, -19); ctx.lineTo(24, -14); ctx.lineTo(21, -1); ctx.lineTo(3, 1);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(3, 2); ctx.lineTo(19, 4); ctx.lineTo(15, 15); ctx.lineTo(4, 10);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // Nieten
+    for (const [x, y] of [[13, -14], [19, -7], [10, -6], [12, 8]]) C(x, y, 1.6, '#3f464d');
+    ctx.restore();
+  }
+  E(0, 0, 4, 11, '#4a525a');
+  C(0, -10, 5, '#4a525a');
+  ctx.fillStyle = '#d9e0e5';
+  ctx.fillRect(-4, -11.5, 8, 2.5);   // Visier
+  ctx.strokeStyle = '#4a525a';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-1.5, -14); ctx.lineTo(-5, -20);
+  ctx.moveTo(1.5, -14); ctx.lineTo(5, -20);
+  ctx.stroke();
+  C(-5, -20, 1.8, '#4a525a');
+  C(5, -20, 1.8, '#4a525a');
   ctx.restore();
 }
 
@@ -1286,7 +1494,8 @@ function drawWorld(vp, camX, birds) {
   for (const b of front) b.draw();
   for (const f of fx) {
     ctx.globalAlpha = 1 - f.life / f.max;
-    star(f.x, f.y, f.r, f.c);
+    if (f.seed) E(f.x, f.y, f.r, f.r * 0.6, f.c, f.life * 8);
+    else star(f.x, f.y, f.r, f.c);
   }
   ctx.globalAlpha = 1;
   if (finVis) drawNest(true);
@@ -1327,6 +1536,7 @@ function touchButtons(zone) {
     { act: 'right', x: rx, y, r }
   ];
   const p = players[zone.pl];
+  if (p && p.state === 'ground') btns[1].act = 'peck';
   if (p && p.tricks.length) btns.push({ act: 'trick', x: rx - r * 2.5, y, r });
   return btns;
 }
@@ -1396,7 +1606,22 @@ function drawEnergy(L, bar, p) {
   rr(bar.x, bar.y, L.eW, L.eH, L.eH / 2); ctx.fill();
   const e = p.energy / 100;
   const col = p.energy > 50 ? '#4cd964' : (p.energy > 20 ? '#ffcc00' : '#ff4d4d');
-  if (e > 0.005) {
+  if (p.superT > 0) {
+    // Regenbogen-Leiste, darunter die restliche Zeit
+    ctx.save();
+    rr(bar.x + 4 * hs, bar.y + 4 * hs, L.eW - 8 * hs, L.eH - 8 * hs, (L.eH - 8 * hs) / 2);
+    ctx.clip();
+    const sw = L.eW / 6;
+    const off = (T * 80 * hs) % (sw * 6);
+    for (let i = -6; i < 7; i++) {
+      ctx.fillStyle = RAINBOW[(i + 12) % 6];
+      ctx.fillRect(bar.x + i * sw + off, bar.y, sw + 1, L.eH);
+    }
+    ctx.restore();
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    rr(bar.x + 6 * hs, bar.y + L.eH + 5 * hs, (L.eW - 12 * hs) * clamp(p.superT / SUPER_TIME, 0, 1), 5 * hs, 2.5 * hs);
+    ctx.fill();
+  } else if (e > 0.005) {
     ctx.fillStyle = col;
     rr(bar.x + 4 * hs, bar.y + 4 * hs, (L.eW - 8 * hs) * e, L.eH - 8 * hs, (L.eH - 8 * hs) / 2);
     ctx.fill();
@@ -1482,7 +1707,11 @@ function drawHUD() {
       const p = players[z.pl];
       if (!p || p.state === 'done') continue;
       for (const b of touchButtons(z)) {
-        if (b.act === 'trick') {
+        if (b.act === 'peck') {
+          C(b.x, b.y, b.r, 'rgba(255,255,255,0.85)');
+          drawBird(b.x - b.r * 0.2, b.y + b.r * 0.1, { pal: p.pal, sc: b.r / 70, pitch: -0.8 + 0.25 * Math.sin(T * 10), fold: 1, theta: -1.2 });
+          for (const [dx, a] of [[0.35, 0.4], [0.5, -0.4]]) E(b.x + b.r * dx, b.y + b.r * 0.5, b.r * 0.09, b.r * 0.06, '#c58a3a', a);
+        } else if (b.act === 'trick') {
           C(b.x, b.y, b.r, 'rgba(255,255,255,0.8)');
           drawGoodieIcon(p.tricks[0], b.x, b.y, b.r / 30 * (1 + 0.06 * Math.sin(T * 6)), false);
         } else {
@@ -1565,9 +1794,15 @@ function drawKey(x, y, w, h, label) {
 
 
 // Tasten-Gruppe: oben eine Taste, unten drei
-function drawKeyGroup(cx, y, k, top, bottom, dotCol, trickKey) {
+function drawKeyGroup(cx, y, k, top, bottom, dotCol, trickKey, peckKey) {
   const g = k * 0.12;
   if (top) drawKey(cx - k / 2, y, k, k * 0.85, top);
+  if (peckKey) {
+    const x = cx - k * 1.5 - g;
+    drawKey(x, y, k, k * 0.85, peckKey);
+    C(x + k * 0.9, y + k * 0.05, k * 0.26, '#fff3d6');
+    for (const [dx, dy, a] of [[-0.09, 0.03, 0.4], [0.09, 0.05, -0.5], [0, -0.08, 1.2]]) E(x + k * (0.9 + dx), y + k * (0.05 + dy), k * 0.08, k * 0.05, '#c58a3a', a);
+  }
   if (trickKey) {
     const x = cx + k / 2 + g;
     drawKey(x, y, k, k * 0.85, trickKey);
@@ -1575,8 +1810,8 @@ function drawKeyGroup(cx, y, k, top, bottom, dotCol, trickKey) {
   }
   bottom.forEach((lab, i) => drawKey(cx - k * 1.5 - g + i * (k + g), y + k * 0.85 + g, k, k * 0.85, lab));
   if (dotCol) {
-    C(cx - k * 1.45, y + k * 0.45, k * 0.24, '#fff');
-    C(cx - k * 1.45, y + k * 0.45, k * 0.18, dotCol);
+    C(cx - k * 2.25, y + k * 0.95, k * 0.24, '#fff');
+    C(cx - k * 2.25, y + k * 0.95, k * 0.18, dotCol);
   }
 }
 
@@ -1647,10 +1882,10 @@ function renderMenu() {
     const ky = b.y + b.h + b.kh * 0.12;
     if (b.n === 1) {
       drawKey(b.x + b.w * 0.27 - k * 1.15, ky + k * 0.97, k * 2.3, k * 0.85, '');
-      drawKeyGroup(b.x + b.w * 0.72, ky, k, '↑', ['←', '↓', '→'], null, '↵');
+      drawKeyGroup(b.x + b.w * 0.72, ky, k, '↑', ['←', '↓', '→'], null, '↵', '⇧');
     } else {
-      drawKeyGroup(b.x + b.w * 0.28, ky, k, 'W', ['A', 'S', 'D'], PAL[0].ui, 'E');
-      drawKeyGroup(b.x + b.w * 0.76, ky, k, '↑', ['←', '↓', '→'], PAL[1].ui, '↵');
+      drawKeyGroup(b.x + b.w * 0.28, ky, k, 'W', ['A', 'S', 'D'], PAL[0].ui, 'E', 'Q');
+      drawKeyGroup(b.x + b.w * 0.76, ky, k, '↑', ['←', '↓', '→'], PAL[1].ui, '↵', '⇧');
     }
   }
 }
@@ -1755,7 +1990,7 @@ cv.addEventListener('contextmenu', (e) => e.preventDefault());
 
 function gatherInput() {
   const k = new Proxy(keys, { get: (o, c) => !!o[c] || tapped.has(c) });
-  const blank = () => ({ flap: false, left: false, right: false, dive: false, trick: false });
+  const blank = () => ({ flap: false, left: false, right: false, dive: false, trick: false, peck: false });
   const ptr = [blank(), blank()];
   for (const a of pointers.values()) ptr[a.pl][a.act] = true;
   for (const a of ptrTaps) ptr[a.pl][a.act] = true;
@@ -1767,7 +2002,8 @@ function gatherInput() {
       dive: !!(k.ArrowUp || k.KeyW || ptr[0].dive),
       left: !!(k.ArrowLeft || k.KeyA || ptr[0].left),
       right: !!(k.ArrowRight || k.KeyD || ptr[0].right),
-      trick: !!(k.Enter || k.NumpadEnter || k.KeyE || k.KeyQ || k.ShiftRight || ptr[0].trick)
+      trick: !!(k.Enter || k.NumpadEnter || k.KeyE || ptr[0].trick),
+      peck: !!(k.ShiftRight || k.ShiftLeft || k.KeyQ || k.KeyP || ptr[0].peck)
     };
   } else {
     players[0].input = {
@@ -1775,14 +2011,16 @@ function gatherInput() {
       dive: !!(k.KeyW || ptr[0].dive),
       left: !!(k.KeyA || ptr[0].left),
       right: !!(k.KeyD || ptr[0].right),
-      trick: !!(k.KeyE || k.KeyQ || ptr[0].trick)
+      trick: !!(k.KeyE || ptr[0].trick),
+      peck: !!(k.KeyQ || ptr[0].peck)
     };
     players[1].input = {
       flap: !!(k.ArrowDown || ptr[1].flap),
       dive: !!(k.ArrowUp || ptr[1].dive),
       left: !!(k.ArrowLeft || ptr[1].left),
       right: !!(k.ArrowRight || ptr[1].right),
-      trick: !!(k.Enter || k.NumpadEnter || k.ShiftRight || k.Numpad0 || ptr[1].trick)
+      trick: !!(k.Enter || k.NumpadEnter || k.Numpad0 || ptr[1].trick),
+      peck: !!(k.ShiftRight || k.ControlRight || k.Numpad1 || ptr[1].peck)
     };
   }
   tapped.clear();
