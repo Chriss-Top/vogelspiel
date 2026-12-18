@@ -136,6 +136,8 @@ const sfx = {
   land()  { tone(1800, 2600, 0.08, 'sine', 0.08); tone(2000, 2900, 0.08, 'sine', 0.08, 0.12); },
   take()  { tone(500, 900, 0.15, 'triangle', 0.08); },
   bump()  { tone(320, 140, 0.35, 'triangle', 0.15); tone(260, 120, 0.3, 'triangle', 0.1, 0.18); },
+  goodie(){ [784, 988, 1175, 1568].forEach((f, i) => tone(f, f * 1.02, 0.14, 'sine', 0.1, i * 0.06)); },
+  trick() { tone(400, 1200, 0.5, 'triangle', 0.1); tone(600, 1800, 0.4, 'sine', 0.06, 0.15); },
   win()   { [523, 659, 784, 1047].forEach((f, i) => tone(f, f * 1.01, 0.25, 'triangle', 0.13, i * 0.13)); }
 };
 
@@ -230,6 +232,96 @@ function makeBugs() {
   }
   return arr;
 }
+// ===================================================================
+//  Trick-Futter: glitzernde Leckereien in Regenbogen-Blasen.
+//  0 = Lolli-Spirale -> Looping, 1 = Bonbon -> Fassrolle,
+//  2 = Stern -> Pirouette
+// ===================================================================
+const RAINBOW = ['#ff4a4a', '#ff9a2f', '#ffe14d', '#5fd35a', '#3fa9ff', '#a66bff'];
+function makeGoodies() {
+  const r = rng(321);
+  const arr = [];
+  let i = 0;
+  for (let x = 1500; x < LEVEL_LEN - 800; x += 2000 + r() * 1200) {
+    arr.push({ x, hy: 150 + r() * (groundY(x) - 330), kind: i++ % 3, p: r() * TAU, alive: true });
+  }
+  return arr;
+}
+function goodiePos(g) {
+  return { x: g.x + Math.sin(T * 0.8 + g.p) * 30, y: g.hy + Math.sin(T * 2 + g.p) * 14 };
+}
+function drawGoodie(g) {
+  const q = goodiePos(g);
+  drawGoodieIcon(g.kind, q.x, q.y, 1, true);
+}
+function drawGoodieIcon(kind, x, y, s, bubble) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  if (bubble) {
+    C(0, 0, 36, 'rgba(255,255,255,0.3)');
+    ctx.lineWidth = 5;
+    for (let i = 0; i < 6; i++) {
+      ctx.strokeStyle = RAINBOW[i];
+      ctx.beginPath();
+      ctx.arc(0, 0, 33, T * 2 + i * TAU / 6, T * 2 + (i + 1) * TAU / 6 + 0.02);
+      ctx.stroke();
+    }
+    for (let i = 0; i < 3; i++) {
+      const a = -T * 3 + i * TAU / 3;
+      star(Math.cos(a) * 45, Math.sin(a) * 45, 6, '#fff7a0');
+    }
+  } else {
+    C(0, 0, 26, 'rgba(255,255,255,0.85)');
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#ffd21f';
+    ctx.beginPath(); ctx.arc(0, 0, 26, 0, TAU); ctx.stroke();
+  }
+  if (kind === 0) {
+    // Lolli mit Spirale
+    ctx.strokeStyle = '#f1dfb8';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(0, 8); ctx.lineTo(0, 24); ctx.stroke();
+    C(0, -4, 16, '#ff5fa2');
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    for (let t = 0; t < 4.4 * Math.PI; t += 0.2) {
+      const r = t * 1.02;
+      ctx.lineTo(Math.cos(t + T * 4) * r, -4 + Math.sin(t + T * 4) * r);
+    }
+    ctx.stroke();
+  } else if (kind === 1) {
+    // eingewickeltes Bonbon, das sich rollt
+    ctx.fillStyle = '#c59bff';
+    for (const sd of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(sd * 12, 0); ctx.lineTo(sd * 26, -11); ctx.lineTo(sd * 26, 11);
+      ctx.closePath(); ctx.fill();
+    }
+    E(0, 0, 15, 12, '#7f5cff');
+    ctx.save();
+    ctx.beginPath(); ctx.ellipse(0, 0, 15, 12, 0, 0, TAU); ctx.clip();
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 3.5;
+    const off = (T * 24) % 10;
+    for (let k = -30; k < 30; k += 10) {
+      ctx.beginPath(); ctx.moveTo(k + off - 8, -14); ctx.lineTo(k + off + 8, 14); ctx.stroke();
+    }
+    ctx.restore();
+  } else {
+    // goldener Stern, der sich dreht
+    const c = Math.cos(T * 4);
+    ctx.scale((c >= 0 ? 1 : -1) * Math.max(0.15, Math.abs(c)), 1);
+    star(0, 0, 20, '#ffbf00');
+    star(0, -1, 13, '#ffe14d');
+    C(-5, -3, 2.2, '#5a3a00');
+    C(5, -3, 2.2, '#5a3a00');
+  }
+  ctx.restore();
+}
+
 function bugPos(b) {
   return {
     x: b.hx + Math.sin(T * b.a + b.p) * 55,
@@ -249,6 +341,7 @@ let mode = 1;               // 1 oder 2 Spieler
 let gameState = 'menu';     // 'menu' | 'play'
 let players = [];
 let bugs = [];              // Insekten (gemeinsam für alle Vögel)
+let goodies = [];           // Trick-Futter
 let fx = [];                // Sternchen
 let conf = [];              // Konfetti
 let cam = { x: 0, snap: true };
@@ -264,8 +357,9 @@ function makePlayer(id) {
     state: 'perched', tree: 0, tx: 0, ty: 0, restT: 0, restNeed: 2,
     phase: 0, circDir: 0, wingT: 0, flapping: false, diving: false,
     bumpT: 0, doneT: 0, emptyFlash: 0, blink: 0,
-    noLand: -1, prevFlap: true, prevTurn: 0,
-    input: { flap: false, left: false, right: false, dive: false }
+    noLand: -1, prevFlap: true, prevTurn: 0, prevTrick: false,
+    tricks: [], trick: null,
+    input: { flap: false, left: false, right: false, dive: false, trick: false }
   };
 }
 
@@ -287,11 +381,14 @@ function resetPlayer(p) {
   p.noLand = -1;
   p.prevFlap = true;
   p.blink = 0;
+  p.tricks = [];
+  p.trick = null;
 }
 
 function resetLevel() {
   for (const p of players) resetPlayer(p);
   bugs = makeBugs();
+  goodies = makeGoodies();
   fx = [];
   conf = [];
   cam.snap = true;
@@ -340,6 +437,10 @@ function respawnNear(p) {
 
 function spawnFx(x, y, kind, c) {
   const burst = kind === 'burst';
+  if (kind === 'trail') {
+    fx.push({ x, y, vx: 0, vy: 0, life: 0, max: 0.7, r: 7, c });
+    return;
+  }
   fx.push({
     x, y,
     vx: (Math.random() - 0.5) * (burst ? 260 : 30),
@@ -372,6 +473,8 @@ function updatePlayer(p, dt) {
   const turnKey = inp.left ? -1 : (inp.right ? 1 : 0);
   const turnPressed = turnKey && turnKey !== p.prevTurn;
   p.prevTurn = turnKey;
+  const trickPressed = inp.trick && !p.prevTrick;
+  p.prevTrick = inp.trick;
   if (p.emptyFlash > 0) p.emptyFlash -= dt;
   if (p.blink > 0) p.blink -= dt;
 
@@ -415,6 +518,10 @@ function updatePlayer(p, dt) {
     if (p.flapping) p.wingT += dt * 15;
     return;
   }
+
+  // --- Trick ---
+  if (trickPressed && p.tricks.length && !p.trick) startTrick(p);
+  if (p.trick) { updateTrick(p, dt); return; }
 
   // --- fliegen ---
   // Ein Knopfdruck = ein ganzer Kreis (gedrückt halten = weiterkreisen)
@@ -475,7 +582,12 @@ function updatePlayer(p, dt) {
     }
   }
 
-  // Insekten fangen
+  catchFood(p);
+  if (p.x >= LEVEL_LEN) { finishPlayer(p); return; }
+  if (p.y + 18 >= groundY(p.x)) bumpGround(p);
+}
+
+function catchFood(p) {
   for (const b of bugs) {
     if (!b.alive) continue;
     const q = bugPos(b);
@@ -487,30 +599,82 @@ function updatePlayer(p, dt) {
       sfx.bug();
     }
   }
-
-  // Ziel erreicht
-  if (p.x >= LEVEL_LEN) {
-    p.state = 'done';
-    p.doneT = 0;
-    p.phase = 0;
-    p.circDir = 0;
-    for (let i = 0; i < 16; i++) spawnFx(p.x, p.y, 'burst', i % 2 ? '#ffd21f' : p.pal.ui);
-    sfx.win();
-    return;
+  for (const g of goodies) {
+    if (!g.alive) continue;
+    const q = goodiePos(g);
+    const dx = q.x - p.x, dy = q.y - p.y;
+    if (dx * dx + dy * dy < 60 * 60) {
+      g.alive = false;
+      if (p.tricks.length >= 3) p.tricks.shift();
+      p.tricks.push(g.kind);
+      for (let i = 0; i < 18; i++) spawnFx(q.x, q.y, 'burst', RAINBOW[i % 6]);
+      sfx.goodie();
+    }
   }
+}
 
-  // Boden berührt
-  if (p.y + 18 >= groundY(p.x)) {
-    p.state = 'bump';
-    p.bumpT = 0;
-    p.y = groundY(p.x) - 18;
+function finishPlayer(p) {
+  p.state = 'done';
+  p.doneT = 0;
+  p.phase = 0;
+  p.circDir = 0;
+  p.trick = null;
+  for (let i = 0; i < 16; i++) spawnFx(p.x, p.y, 'burst', i % 2 ? '#ffd21f' : p.pal.ui);
+  sfx.win();
+}
+
+function bumpGround(p) {
+  p.state = 'bump';
+  p.bumpT = 0;
+  p.y = groundY(p.x) - 18;
+  p.vy = 0;
+  p.phase = 0;
+  p.circDir = 0;
+  p.flapping = false;
+  p.diving = false;
+  p.trick = null;
+  sfx.bump();
+}
+
+// --- Tricks: Looping, Fassrolle, Pirouette ---
+const TRICK_DUR = [1.5, 1.0, 1.1];
+const TRICK_FWD = [0.4, 1.0, 0.6];
+function trickOffset(tr, a) {
+  if (tr.kind === 0) return [70 * Math.sin(a), -tr.dir * 70 * (1 - Math.cos(a))];
+  if (tr.kind === 1) return [0, -22 * Math.sin(a)];
+  return [0, -45 * Math.sin(a / 2)];
+}
+function startTrick(p) {
+  const kind = p.tricks.shift();
+  // Looping nach oben, nur wenn ganz oben kein Platz ist, nach unten
+  const dir = kind === 0 ? (p.y - 140 < CEIL ? -1 : 1) : (Math.random() < 0.5 ? -1 : 1);
+  p.trick = { kind, dir, t: 0, a: 0, off: [0, 0] };
+  p.circDir = 0;
+  p.phase = 0;
+  p.diving = false;
+  sfx.trick();
+}
+function updateTrick(p, dt) {
+  const tr = p.trick;
+  tr.t += dt;
+  const k = Math.min(1, tr.t / TRICK_DUR[tr.kind]);
+  tr.a = TAU * (0.5 - 0.5 * Math.cos(Math.PI * k));
+  const o = trickOffset(tr, tr.a);
+  p.x += o[0] - tr.off[0] + SPEED * TRICK_FWD[tr.kind] * dt;
+  p.y += o[1] - tr.off[1];
+  tr.off = o;
+  p.flapping = false;
+  p.wingT += dt * 14;
+  if (Math.random() < dt * 45) spawnFx(p.x - 15, p.y + 5, 'trail', 'hsl(' + Math.floor(T * 360) % 360 + ',95%,62%)');
+  catchFood(p);
+  if (k >= 1) {
+    p.trick = null;
     p.vy = 0;
-    p.phase = 0;
-    p.circDir = 0;
-    p.flapping = false;
-    p.diving = false;
-    sfx.bump();
+    p.energy = Math.min(100, p.energy + 25);
+    for (let i = 0; i < 14; i++) spawnFx(p.x, p.y, 'burst', RAINBOW[i % 6]);
   }
+  if (p.x >= LEVEL_LEN) { finishPlayer(p); return; }
+  if (p.y + 18 >= groundY(p.x)) bumpGround(p);
 }
 
 // Zweispieler: niemand bremst den anderen aus. Die Kamera folgt dem
@@ -763,6 +927,14 @@ function birdPose(p) {
     pose.pitch = clamp(-p.vy / 380, -0.75, 0.45);
     if (d) pose.roll = d * 0.5 * Math.min(1, Math.sin(ph / 2) * 3);
   }
+  if (p.trick) {
+    const tr = p.trick, a = tr.a || 0;
+    pose.fold = 0;
+    pose.theta = 0.2;
+    if (tr.kind === 0) { pose.pitch = tr.dir * a; pose.roll = 0; }
+    else if (tr.kind === 1) { pose.roll = tr.dir * a; pose.pitch = 0.1; }
+    else { pose.yaw = tr.dir * a; pose.pitch = 0.3; pose.roll = 0; pose.theta = 0.25 + Math.sin(p.wingT) * 0.85; }
+  }
   return pose;
 }
 
@@ -787,6 +959,13 @@ function drawPlayer(p) {
     for (let i = 0; i < 3; i++) {
       const a = T * 4 + i * TAU / 3;
       star(p.x + 22 + Math.cos(a) * 30, y - 38 + Math.sin(a) * 9, 9, '#ffd21f');
+    }
+  }
+  // Trick bereit: zwei Regenbogen-Sterne kreisen um den Vogel
+  if (p.state === 'fly' && p.tricks.length && !p.trick) {
+    for (let i = 0; i < 2; i++) {
+      const a = T * 5 + i * Math.PI;
+      star(p.x + Math.cos(a) * 50, p.y - 8 + Math.sin(a) * 18, 8, 'hsl(' + Math.floor(T * 200 + i * 180) % 360 + ',95%,62%)');
     }
   }
   // wartender Sieger: hüpfender Stern über dem Kopf
@@ -1103,6 +1282,7 @@ function drawWorld(vp, camX, birds) {
   if (finVis) { drawFinishFront(); drawNest(false); }
 
   for (const b of bugs) if (b.alive && vis(b.hx, 120)) drawBug(b);
+  for (const g of goodies) if (g.alive && vis(g.x, 140)) drawGoodie(g);
   for (const b of front) b.draw();
   for (const f of fx) {
     ctx.globalAlpha = 1 - f.life / f.max;
@@ -1127,9 +1307,9 @@ function hudLayout() {
   if (mode === 2) bars.push({ x: hx - hr - 24 * hs - eW, y: ey });
   let px0 = bars[0].x + eW + 40 * hs;
   let px1 = mode === 2 ? bars[1].x - 46 * hs - 40 * hs : hx - hr - 40 * hs;
-  let py = hy;
-  if (px1 - px0 < 220 * hs) { px0 = pad + 24 * hs; px1 = W - pad - 40 * hs; py = ey + eH + 38 * hs; }
-  return { hs, pad, eH, eW, hr, hx, hy, bars, px0, px1, py };
+  let py = hy, row2 = false;
+  if (px1 - px0 < 220 * hs) { px0 = pad + 24 * hs; px1 = W - pad - 40 * hs; py = ey + eH + 38 * hs; row2 = true; }
+  return { hs, pad, eH, eW, hr, hx, hy, bars, px0, px1, py, row2 };
 }
 
 function touchZones() {
@@ -1140,11 +1320,15 @@ function touchButtons(zone) {
   const L = hudLayout();
   const r = Math.min(44 * L.hs + 6, zone.w / 7.5);
   const y = H - L.pad - r - 4;
-  return [
+  const rx = zone.x + zone.w - L.pad - r - 4;
+  const btns = [
     { act: 'left', x: zone.x + L.pad + r + 4, y, r },
     { act: 'dive', x: zone.x + L.pad + r * 3.5 + 4, y, r },
-    { act: 'right', x: zone.x + zone.w - L.pad - r - 4, y, r }
+    { act: 'right', x: rx, y, r }
   ];
+  const p = players[zone.pl];
+  if (p && p.tricks.length) btns.push({ act: 'trick', x: rx - r * 2.5, y, r });
+  return btns;
 }
 
 function drawCircleArrow(x, y, r, dir, active) {
@@ -1230,7 +1414,15 @@ function drawHUD() {
   const L = hudLayout();
   const hs = L.hs;
 
-  players.forEach((p, i) => drawEnergy(L, L.bars[i], p));
+  players.forEach((p, i) => {
+    drawEnergy(L, L.bars[i], p);
+    // gesammelte Tricks unter der Energieleiste
+    const ty = L.row2 ? L.py + 40 * hs : L.bars[i].y + L.eH + 30 * hs;
+    p.tricks.forEach((k, j) => {
+      const pulse = j === 0 ? 1 + 0.08 * Math.sin(T * 6) : 1;
+      drawGoodieIcon(k, L.bars[i].x + 18 * hs + j * 46 * hs, ty, 0.62 * hs * pulse, false);
+    });
+  });
 
   // ---- Strecke ----
   const bw = L.px1 - L.px0, bh = 20 * hs;
@@ -1290,7 +1482,12 @@ function drawHUD() {
       const p = players[z.pl];
       if (!p || p.state === 'done') continue;
       for (const b of touchButtons(z)) {
-        drawCircleArrow(b.x, b.y, b.r, b.act === 'left' ? -1 : b.act === 'right' ? 1 : 0, p.input[b.act]);
+        if (b.act === 'trick') {
+          C(b.x, b.y, b.r, 'rgba(255,255,255,0.8)');
+          drawGoodieIcon(p.tricks[0], b.x, b.y, b.r / 30 * (1 + 0.06 * Math.sin(T * 6)), false);
+        } else {
+          drawCircleArrow(b.x, b.y, b.r, b.act === 'left' ? -1 : b.act === 'right' ? 1 : 0, p.input[b.act]);
+        }
         if (mode === 2) C(b.x, b.y - b.r * 0.82, b.r * 0.14, p.pal.ui);
       }
     }
@@ -1368,9 +1565,14 @@ function drawKey(x, y, w, h, label) {
 
 
 // Tasten-Gruppe: oben eine Taste, unten drei
-function drawKeyGroup(cx, y, k, top, bottom, dotCol) {
+function drawKeyGroup(cx, y, k, top, bottom, dotCol, trickKey) {
   const g = k * 0.12;
   if (top) drawKey(cx - k / 2, y, k, k * 0.85, top);
+  if (trickKey) {
+    const x = cx + k / 2 + g;
+    drawKey(x, y, k, k * 0.85, trickKey);
+    star(x + k * 0.9, y + k * 0.05, k * 0.28, '#ffbf00');
+  }
   bottom.forEach((lab, i) => drawKey(cx - k * 1.5 - g + i * (k + g), y + k * 0.85 + g, k, k * 0.85, lab));
   if (dotCol) {
     C(cx - k * 1.45, y + k * 0.45, k * 0.24, '#fff');
@@ -1388,6 +1590,9 @@ function updateDemo(dt) {
   demo.diving = c > 3.4 && c < 4.4;
   demo.vy = demo.flapping ? -160 : demo.diving ? 200 : 30;
   if (demo.flapping) demo.wingT += dt * 16;
+  const lt = T % 16;
+  demo.trick = lt > 13.6 && lt < 15.1 ? { kind: 0, dir: 1, a: TAU * (0.5 - 0.5 * Math.cos(Math.PI * (lt - 13.6) / 1.5)) } : null;
+  if (demo.trick) { demo.circDir = 0; demo.phase = 0; }
 }
 
 let mouseX = -1, mouseY = -1;
@@ -1399,7 +1604,10 @@ function renderMenu() {
   const dy = 300 + Math.sin(T % 8 / 8 * TAU) * 60;
   drawWorld(vp, camX, [{
     depth: pose.depth,
-    draw: () => drawBird(camX + viewW * 0.17 + Math.sin(demo.phase) * 70, dy, pose)
+    draw: () => {
+      const o = demo.trick ? trickOffset(demo.trick, demo.trick.a) : [0, 0];
+      drawBird(camX + viewW * 0.17 + Math.sin(demo.phase) * 70 + o[0], dy + o[1], pose);
+    }
   }]);
 
   ctx.fillStyle = 'rgba(255,255,255,0.18)';
@@ -1439,10 +1647,10 @@ function renderMenu() {
     const ky = b.y + b.h + b.kh * 0.12;
     if (b.n === 1) {
       drawKey(b.x + b.w * 0.27 - k * 1.15, ky + k * 0.97, k * 2.3, k * 0.85, '');
-      drawKeyGroup(b.x + b.w * 0.72, ky, k, null, ['←', '↓', '→'], null);
+      drawKeyGroup(b.x + b.w * 0.72, ky, k, '↑', ['←', '↓', '→'], null, '↵');
     } else {
-      drawKeyGroup(b.x + b.w * 0.28, ky, k, 'W', ['A', 'S', 'D'], PAL[0].ui);
-      drawKeyGroup(b.x + b.w * 0.76, ky, k, '↑', ['←', '↓', '→'], PAL[1].ui);
+      drawKeyGroup(b.x + b.w * 0.28, ky, k, 'W', ['A', 'S', 'D'], PAL[0].ui, 'E');
+      drawKeyGroup(b.x + b.w * 0.76, ky, k, '↑', ['←', '↓', '→'], PAL[1].ui, '↵');
     }
   }
 }
@@ -1472,7 +1680,9 @@ function drawReplay() {
 //  Eingabe
 // ===================================================================
 const keys = {};
+const tapped = new Set();   // kurze Tastendrücke bis zum nächsten Bild merken
 const pointers = new Map();
+const ptrTaps = [];         // kurzes Antippen bis zum nächsten Bild merken
 
 function startGame(n) {
   mode = n;
@@ -1482,6 +1692,8 @@ function startGame(n) {
   resetLevel();
   fade = 0;
   pointers.clear();
+  tapped.clear();
+  ptrTaps.length = 0;
 }
 function goMenu() {
   gameState = 'menu';
@@ -1496,6 +1708,7 @@ window.addEventListener('keydown', (e) => {
   audio();
   keys[e.code] = true;
   if (e.repeat) return;
+  tapped.add(e.code);
   if (gameState === 'menu') {
     if (e.code === 'Digit1' || e.code === 'Numpad1' || e.code === 'Space' || e.code === 'Enter') startGame(1);
     else if (e.code === 'Digit2' || e.code === 'Numpad2') startGame(2);
@@ -1531,6 +1744,7 @@ cv.addEventListener('pointerdown', (e) => {
     for (const b of touchButtons(zone)) if (Math.hypot(x - b.x, y - b.y) < b.r * 1.2) act = b.act;
   }
   pointers.set(e.pointerId, { pl: zone.pl, act });
+  ptrTaps.push({ pl: zone.pl, act });
   try { cv.setPointerCapture(e.pointerId); } catch (_) {}
 });
 const endPointer = (e) => { pointers.delete(e.pointerId); };
@@ -1540,31 +1754,38 @@ cv.addEventListener('pointermove', (e) => { mouseX = e.clientX; mouseY = e.clien
 cv.addEventListener('contextmenu', (e) => e.preventDefault());
 
 function gatherInput() {
-  const blank = () => ({ flap: false, left: false, right: false, dive: false });
+  const k = new Proxy(keys, { get: (o, c) => !!o[c] || tapped.has(c) });
+  const blank = () => ({ flap: false, left: false, right: false, dive: false, trick: false });
   const ptr = [blank(), blank()];
   for (const a of pointers.values()) ptr[a.pl][a.act] = true;
+  for (const a of ptrTaps) ptr[a.pl][a.act] = true;
+  ptrTaps.length = 0;
   if (mode === 1) {
     players[0].input = {
       // wie im Flugzeug: ziehen (runter) = steigen, drücken (hoch) = Sturzflug
-      flap: !!(keys.Space || keys.KeyS || keys.ArrowDown || ptr[0].flap),
-      dive: !!(keys.ArrowUp || keys.KeyW || ptr[0].dive),
-      left: !!(keys.ArrowLeft || keys.KeyA || ptr[0].left),
-      right: !!(keys.ArrowRight || keys.KeyD || ptr[0].right)
+      flap: !!(k.Space || k.KeyS || k.ArrowDown || ptr[0].flap),
+      dive: !!(k.ArrowUp || k.KeyW || ptr[0].dive),
+      left: !!(k.ArrowLeft || k.KeyA || ptr[0].left),
+      right: !!(k.ArrowRight || k.KeyD || ptr[0].right),
+      trick: !!(k.Enter || k.NumpadEnter || k.KeyE || k.KeyQ || k.ShiftRight || ptr[0].trick)
     };
   } else {
     players[0].input = {
-      flap: !!(keys.KeyS || keys.Space || ptr[0].flap),
-      dive: !!(keys.KeyW || ptr[0].dive),
-      left: !!(keys.KeyA || ptr[0].left),
-      right: !!(keys.KeyD || ptr[0].right)
+      flap: !!(k.KeyS || k.Space || ptr[0].flap),
+      dive: !!(k.KeyW || ptr[0].dive),
+      left: !!(k.KeyA || ptr[0].left),
+      right: !!(k.KeyD || ptr[0].right),
+      trick: !!(k.KeyE || k.KeyQ || ptr[0].trick)
     };
     players[1].input = {
-      flap: !!(keys.ArrowDown || ptr[1].flap),
-      dive: !!(keys.ArrowUp || ptr[1].dive),
-      left: !!(keys.ArrowLeft || ptr[1].left),
-      right: !!(keys.ArrowRight || ptr[1].right)
+      flap: !!(k.ArrowDown || ptr[1].flap),
+      dive: !!(k.ArrowUp || ptr[1].dive),
+      left: !!(k.ArrowLeft || ptr[1].left),
+      right: !!(k.ArrowRight || ptr[1].right),
+      trick: !!(k.Enter || k.NumpadEnter || k.ShiftRight || k.Numpad0 || ptr[1].trick)
     };
   }
+  tapped.clear();
 }
 
 // ===================================================================
@@ -1612,7 +1833,7 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Für Tests
-window.__game = { get players() { return players; }, get bugs() { return bugs; }, get cam() { return cam; }, get state() { return gameState; }, level, startGame, LEVEL_LEN };
+window.__game = { get players() { return players; }, get bugs() { return bugs; }, get goodies() { return goodies; }, get cam() { return cam; }, get state() { return gameState; }, level, startGame, LEVEL_LEN };
 </script>
 </body>
 </html>
