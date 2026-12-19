@@ -40,6 +40,27 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
+// ---- Vollbild (Handy/Tablet: geht nur direkt nach einem Antippen) ----
+const fsAvail = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+function isFS() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+function lockLandscape() {
+  try {
+    if (touchMode && screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {});
+  } catch (_) {}
+}
+function toggleFS() {
+  try {
+    if (isFS()) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+    const el = document.documentElement;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req) return;
+    const pr = req.call(el, { navigationUI: 'hide' });
+    if (pr && pr.then) pr.then(lockLandscape).catch(() => {}); else lockLandscape();
+  } catch (_) {}
+}
+document.addEventListener('fullscreenchange', () => setTimeout(resize, 50));
+document.addEventListener('webkitfullscreenchange', () => setTimeout(resize, 50));
+
 const TAU = Math.PI * 2;
 const WORLD_H = 720;        // sichtbare Welthöhe in Einheiten
 const LEVEL_LEN = 21000;    // Strecke bis zum Ziel (~2 Minuten)
@@ -1522,8 +1543,37 @@ function hudLayout() {
   let px1 = mode === 2 ? bars[1].x - 46 * hs - 40 * hs : hx - hr - 40 * hs;
   let py = hy, row2 = false;
   if (px1 - px0 < 220 * hs) { px0 = pad + 24 * hs; px1 = W - pad - 40 * hs; py = ey + eH + 38 * hs; row2 = true; }
-  if (row2 && touchMode) px1 -= hr * 2.4;
+  if (row2 && (touchMode || fsAvail)) px1 -= hr * 2.4;
   return { hs, pad, eH, eW, hr, hx, hy, bars, px0, px1, py, row2, gx: hx, gy: hy + hr * 2.5 };
+}
+
+// Vollbild-Knopf: im Menü oben rechts, im Spiel unter Haus- (und Hilfe-)Knopf
+function fsButton() {
+  if (!fsAvail) return null;
+  const L = hudLayout();
+  if (gameState === 'menu') return { x: L.hx, y: L.pad + L.hr, r: L.hr };
+  return { x: L.hx, y: L.hy + L.hr * (touchMode ? 5 : 2.5), r: L.hr };
+}
+function drawFSButton() {
+  const b = fsButton();
+  if (!b) return;
+  const fs = isFS();
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+  // vier Ecken: nach außen = Vollbild an, nach innen = Vollbild aus
+  const a = b.r * 0.42, l = b.r * 0.26;
+  ctx.strokeStyle = '#3a6ea5';
+  ctx.lineWidth = Math.max(2, b.r * 0.13);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+    const cx = b.x + sx * a, cy = b.y + sy * a;
+    const d = fs ? 1 : -1;     // Richtung der Schenkel
+    ctx.beginPath();
+    ctx.moveTo(cx + sx * d * l, cy);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx, cy + sy * d * l);
+    ctx.stroke();
+  }
 }
 
 function touchZones() {
@@ -1711,6 +1761,7 @@ function drawHUD() {
     C(L.gx, L.gy, L.hr, hintsT > 0 ? 'rgba(255,240,150,0.95)' : 'rgba(255,255,255,0.8)');
     drawFingerTip(L.gx, L.gy, L.hr * 0.42, true);
   }
+  drawFSButton();
 
   // ---- Touch-Knöpfe ----
   if (touchMode && allDoneT === 0 && mode === 2) {
@@ -2023,6 +2074,7 @@ function renderMenu() {
       drawKeyGroup(b.x + b.w * 0.76, ky, k, '↑', ['←', '↓', '→'], PAL[1].ui, '↵', '⇧');
     }
   }
+  drawFSButton();
 }
 
 function replayButton() {
@@ -2080,6 +2132,7 @@ window.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.repeat) return;
   tapped.add(e.code);
+  if (e.code === 'KeyF') { toggleFS(); return; }
   if (gameState === 'menu') {
     if (e.code === 'Digit1' || e.code === 'Numpad1' || e.code === 'Space' || e.code === 'Enter') startGame(1);
     else if (e.code === 'Digit2' || e.code === 'Numpad2') startGame(2);
@@ -2103,9 +2156,16 @@ cv.addEventListener('pointerdown', (e) => {
   const x = e.clientX, y = e.clientY;
   mouseX = x; mouseY = y;
 
+  // Vollbild darf erst beim Loslassen angefordert werden (sonst blockt Android es)
+  const fb = fsButton();
+  if (fb && Math.hypot(x - fb.x, y - fb.y) < fb.r * 1.4) { pointers.set(e.pointerId, { fs: true }); return; }
   if (gameState === 'menu') {
     for (const b of menuLayout()) {
-      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h + b.kh) { startGame(b.n); return; }
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h + b.kh) {
+        if (e.pointerType === 'mouse') startGame(b.n);
+        else pointers.set(e.pointerId, { menu: b.n });   // startet beim Loslassen
+        return;
+      }
     }
     return;
   }
@@ -2177,6 +2237,15 @@ cv.addEventListener('pointermove', (e) => {
 
 const endPointer = (e) => {
   const a = pointers.get(e.pointerId);
+  if (a && e.type === 'pointerup') {
+    if (a.fs) toggleFS();
+    if (a.menu && gameState === 'menu') {
+      // auf Handy/Tablet beim Start gleich Vollbild + Querformat
+      if (touchMode && fsAvail && !isFS()) toggleFS();
+      startGame(a.menu);
+      return;
+    }
+  }
   if (a && a.gesture) {
     const short = performance.now() - a.t0 < 350;
     // am Boden: kurzes Antippen = picken
@@ -2195,6 +2264,7 @@ function gatherInput() {
   const ptr = [blank(), blank()];
   const now = performance.now();
   for (const a of pointers.values()) {
+    if (a.pl === undefined) continue;
     if (a.gesture && a.act === 'none' && a.ground && !a.classified && !a.trickDone && now - a.t0 > 350) a.act = 'flap';
     if (a.act !== 'none') ptr[a.pl][a.act] = true;
   }
