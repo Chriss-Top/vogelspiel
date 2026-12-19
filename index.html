@@ -65,7 +65,10 @@ const TAU = Math.PI * 2;
 const WORLD_H = 720;        // sichtbare Welthöhe in Einheiten
 const LEVEL_LEN = 21000;    // Strecke bis zum Ziel (~2 Minuten)
 const SPEED = 190;          // Vorwärtsgeschwindigkeit
-const CEIL = 70;            // höchster Punkt
+const TOP_ALT = 8200;       // höchste Flughöhe (mitten im Weltall)
+const TOP_Y = 610 - TOP_ALT;
+const SPACE_ALT = 6000;     // ab hier beginnt das Weltall
+const SPREAD_Y = 480;       // so weit dürfen zwei Vögel übereinander sein
 const SINK = 45;            // Sinkrate beim Segeln
 const DIVE = 230;           // Sinkrate im Sturzflug
 const OMEGA = 2.4;          // Kreis-Geschwindigkeit (rad/s)
@@ -228,7 +231,39 @@ function buildLevel() {
   const clouds = [];
   for (let i = 0; i < 14; i++) clouds.push({ lx: i * 570 + r() * 300, y: 30 + r() * 170, s: 0.55 + r() * 0.7 });
 
-  return { trees, thermals, fin, clouds };
+  return { trees, thermals, fin, clouds, decor: makeDecor() };
+}
+
+// Dinge hoch oben am Himmel und im Weltall (nur zum Anschauen)
+const DECOR_X0 = -1500, DECOR_X1 = LEVEL_LEN + 2500;
+function makeDecor() {
+  const r = rng(4242), arr = [];
+  const add = (type, step, a0, a1, extra) => {
+    for (let x = DECOR_X0 + r() * step; x < DECOR_X1; x += step * (0.6 + r() * 0.8)) {
+      const o = { type, x, y: 610 - (a0 + r() * (a1 - a0)), s: 0.8 + r() * 0.5, v: 0, c: Math.floor(r() * 4), p: r() * TAU };
+      if (extra) extra(o);
+      arr.push(o);
+    }
+  };
+  add('cloud', 120, 700, 5400, o => { o.s = 0.6 + r() * 1.1; });
+  add('balloon', 1500, 900, 2500);
+  add('flock', 1700, 800, 2800, o => { o.v = -(30 + r() * 40); });
+  add('plane', 1800, 1800, 3500, o => { o.v = (r() < 0.5 ? -1 : 1) * (140 + r() * 60); });
+  add('jet', 2400, 3300, 5000, o => { o.v = (r() < 0.5 ? -1 : 1) * (260 + r() * 60); });
+  add('zeppelin', 4500, 2400, 3900, o => { o.v = 25; });
+  add('wballoon', 3200, 4700, 6000);
+  add('rocket', 3000, 5800, 7900);
+  add('satellite', 1500, 6400, 8300, o => { o.v = (r() < 0.5 ? -1 : 1) * 25; });
+  add('planet', 2600, 7100, 8500, o => { o.s = 0.8 + r() * 0.6; });
+  add('moon', 4200, 6800, 8100);
+  add('astro', 3000, 6600, 8200);
+  add('ufo', 3800, 6200, 8100, o => { o.v = 40; });
+  return arr;
+}
+function decorX(o) {
+  if (!o.v) return o.x;
+  const P = DECOR_X1 - DECOR_X0;
+  return ((o.x + o.v * T - DECOR_X0) % P + P) % P + DECOR_X0;
 }
 level = buildLevel();
 
@@ -267,6 +302,10 @@ function makeBugs() {
   // harte Schmetterlinge: nicht essbar, ausweichen!
   for (let x = 2600; x < LEVEL_LEN - 400; x += 1300 + r2() * 1100) {
     arr.push({ hx: x, hy: 150 + r2() * (groundY(x) - 280), p: r2() * TAU, a: 0.5 + r2() * 0.4, b: 0.7 + r2() * 0.5, kind: 3, c: '#9aa4ad', alive: true, hit: 0 });
+  }
+  // Sternenstaub hoch oben: gibt Energie, wo es keine Insekten mehr gibt
+  for (let x = 900; x < LEVEL_LEN - 300; x += 500 + r2() * 600) {
+    arr.push({ hx: x, hy: 610 - (2200 + r2() * 5800), p: r2() * TAU, a: 0.6 + r2() * 0.6, b: 0.8 + r2() * 0.6, kind: 4, c: '#ffe14d', alive: true });
   }
   return arr;
 }
@@ -361,6 +400,10 @@ function drawGoodieIcon(kind, x, y, s, bubble) {
 }
 
 function bugPos(b) {
+  if (b.knock) {
+    const k = b.knock;
+    return { x: k.x + k.vx * k.t, y: k.y + k.vy * k.t + 380 * k.t * k.t };
+  }
   return {
     x: b.hx + Math.sin(T * b.a + b.p) * 55,
     y: b.hy + Math.sin(T * b.b + b.p * 1.7) * 32
@@ -375,6 +418,61 @@ const PAL = [
   { body: '#3e8cff', dark: '#2560c8', light: '#7cb2ff', belly: '#d9f0ff', beak: '#ffb300', ui: '#3e8cff' }
 ];
 
+// Vogelarten mit eigenen Flugeigenschaften. Jede Art gibt es in zwei
+// Farben (Spieler 1 / Spieler 2).
+//   speed: vorwärts, sink: Sinken beim Segeln, flapCost: Energie beim
+//   Flattern, climb/acc: Steigen, omega: Drehen, dive: Sturzflug,
+//   therm: Thermik, size: Größe, wingF: Flügelschläge
+//   stats (für die Auswahl, 1..5): Segeln, sparsam Steigen, Tempo
+const SPECIES = [
+  { // Spatz: kann alles ein bisschen
+    speed: 190, sink: 45, flapCost: 18, climb: 200, acc: 600, omega: 2.4, dive: 230, therm: 1, size: 0.95, wingF: 17,
+    stats: [3, 3, 3],
+    body: [27, 19, 17], head: [22, 12, 15], beak: { len: 29, at: 11, r: 5.5, drop: 1 }, wing: 'round', tail: 'fan',
+    pals: [PAL[0], PAL[1]]
+  },
+  { // Adler: segelt super, aber Steigen kostet viel Kraft
+    speed: 200, sink: 20, flapCost: 36, climb: 165, acc: 420, omega: 2.0, dive: 280, therm: 1.35, size: 1.3, wingF: 10,
+    stats: [5, 1, 3],
+    body: [30, 19, 18], head: [24, 11, 14], beak: { len: 22, at: 9, r: 6.5, drop: 7, hook: true }, wing: 'eagle', tail: 'broad',
+    pals: [
+      { body: '#7a4a24', dark: '#5a3416', light: '#b07a48', belly: '#8f5a2c', head: '#ffffff', beak: '#ffcf2e', ui: PAL[0].ui },
+      { body: '#a8742e', dark: '#74491a', light: '#d9a95e', belly: '#b9853e', head: '#f3d79a', beak: '#ffcf2e', ui: PAL[1].ui }
+    ]
+  },
+  { // Kolibri: Flattern kostet kaum etwas, aber segeln kann er nicht
+    speed: 175, sink: 95, flapCost: 6, climb: 240, acc: 950, omega: 3.2, dive: 210, therm: 0.7, size: 0.78, wingF: 48,
+    stats: [1, 5, 2],
+    body: [24, 14, 13], head: [20, 10, 13], beak: { len: 50, at: 11, r: 2.4, drop: 2, dark: true }, wing: 'narrow', tail: 'small',
+    pals: [
+      { body: '#1fb371', dark: '#13845a', light: '#86e8bd', belly: '#eafff4', throat: '#ff3f8a', beak: '#333333', ui: PAL[0].ui },
+      { body: '#8a4dff', dark: '#6230c8', light: '#c9adff', belly: '#f4eaff', throat: '#22d3ff', beak: '#333333', ui: PAL[1].ui }
+    ]
+  },
+  { // Schwalbe: schnell und wendig
+    speed: 245, sink: 50, flapCost: 15, climb: 205, acc: 650, omega: 3.0, dive: 300, therm: 0.9, size: 0.88, wingF: 20,
+    stats: [3, 3, 5],
+    body: [28, 15, 14], head: [22, 10, 13.5], beak: { len: 21, at: 10, r: 4, drop: 1, dark: true }, wing: 'pointed', tail: 'fork',
+    pals: [
+      { body: '#24408f', dark: '#152a66', light: '#6a8fe6', belly: '#ffffff', face: '#e8452f', beak: '#333333', ui: PAL[0].ui },
+      { body: '#2b2b3a', dark: '#16161f', light: '#7a7a99', belly: '#fff3e0', face: '#ff9a2f', beak: '#333333', ui: PAL[1].ui }
+    ]
+  }
+];
+const WINGS = {
+  round:   { pts: [[12, 0], [7, 26], [-4, 52], [-16, 64], [-28, 58], [-30, 34], [-20, 0]], span: 64 },
+  eagle:   { pts: [[14, 0], [12, 30], [6, 58], [2, 78], [-2, 92], [-7, 84], [-10, 96], [-15, 86], [-19, 94], [-24, 82], [-30, 86], [-34, 70], [-36, 40], [-26, 0]], span: 92 },
+  narrow:  { pts: [[8, 0], [6, 20], [0, 42], [-8, 52], [-15, 46], [-15, 22], [-12, 0]], span: 52 },
+  pointed: { pts: [[11, 0], [9, 24], [2, 48], [-12, 74], [-24, 82], [-24, 66], [-22, 32], [-16, 0]], span: 80 }
+};
+const TAILS = {
+  fan:   [[-16, 3, -6], [-46, 8, -17], [-53, 6, 0], [-46, 8, 17], [-16, 3, 6]],
+  broad: [[-18, 3, -8], [-50, 8, -20], [-56, 7, -8], [-56, 7, 8], [-50, 8, 20], [-18, 3, 8]],
+  small: [[-14, 3, -4], [-34, 6, -9], [-38, 5, 0], [-34, 6, 9], [-14, 3, 4]],
+  fork:  [[-16, 3, -6], [-66, 7, -17], [-44, 6, 0], [-66, 7, 17], [-16, 3, 6]]
+};
+let chosen = [0, 0];        // gewählte Vogelart je Spieler
+
 let mode = 1;               // 1 oder 2 Spieler
 let gameState = 'menu';     // 'menu' | 'play'
 let players = [];
@@ -382,7 +480,7 @@ let bugs = [];              // Insekten (gemeinsam für alle Vögel)
 let goodies = [];           // Trick-Futter
 let fx = [];                // Sternchen
 let conf = [];              // Konfetti
-let cam = { x: 0, snap: true };
+let cam = { x: 0, y: 0, snap: true };
 let fade = 0;
 let T = 0;
 let allDoneT = 0;
@@ -393,11 +491,12 @@ let hintsT = 0;             // Gesten-Anleitung (Sekunden, die sie noch sichtbar
 const trails = [];          // Wisch-Spuren zum Anzeigen
 
 function makePlayer(id) {
+  const sp = SPECIES[chosen[id]];
   return {
-    id, pal: PAL[id],
+    id, sp, pal: sp.pals[id],
     x: 0, y: 0, vy: 0, energy: 100,
     state: 'perched', tree: 0, tx: 0, ty: 0, restT: 0, restNeed: 2,
-    phase: 0, circDir: 0, wingT: 0, flapping: false, diving: false,
+    yaw: 0, z: 0, bank: 0, look: 1, turnLeft: 0, circDir: 0, wingT: 0, flapping: false, diving: false,
     bumpT: 0, doneT: 0, emptyFlash: 0, blink: 0,
     noLand: -1, prevFlap: true, prevTurn: 0, prevTrick: false, prevPeck: false, prevDive: false,
     superT: 0, peckT: 0, pushed: 0,
@@ -405,6 +504,13 @@ function makePlayer(id) {
     input: { flap: false, left: false, right: false, dive: false, trick: false, peck: false }
   };
 }
+
+function facing(p) { return Math.cos(p.yaw) >= 0 ? 1 : -1; }
+function stopTurn(p) {
+  p.circDir = 0;
+  p.yaw = facing(p) > 0 ? 0 : Math.PI;
+}
+function altOf(y) { return 610 - y; }
 
 function perchOffset(p) { return mode === 2 ? (p.id ? 24 : -24) : 0; }
 function partner(p) { return mode === 2 ? players[1 - p.id] : null; }
@@ -419,8 +525,11 @@ function resetPlayer(p) {
   p.tree = 0;
   p.restT = 0;
   p.restNeed = 2;
-  p.phase = 0;
   p.circDir = 0;
+  p.yaw = 0;
+  p.z = 0;
+  p.bank = 0;
+  p.look = 1;
   p.noLand = -1;
   p.prevFlap = true;
   p.blink = 0;
@@ -444,8 +553,7 @@ function takeoff(p) {
   p.state = 'fly';
   p.vy = -170;
   p.noLand = p.tree;
-  p.phase = 0;
-  p.circDir = 0;
+  stopTurn(p);
   sfx.take();
 }
 
@@ -458,8 +566,7 @@ function land(p, i) {
   p.restT = 0;
   p.restNeed = 0.9;
   p.vy = 0;
-  p.phase = 0;
-  p.circDir = 0;
+  stopTurn(p);
   sfx.land();
 }
 
@@ -468,11 +575,12 @@ function respawnNear(p) {
   const o = partner(p);
   const { viewW } = vpScale(viewport());
   p.state = 'fly';
-  p.x = Math.max(cam.x + viewW * 0.18, o.x - 220);
-  p.y = 170;
-  p.vy = 0;
-  p.phase = 0;
+  p.yaw = o.state === 'done' ? 0 : (facing(o) > 0 ? 0 : Math.PI);
   p.circDir = 0;
+  p.z = 0;
+  p.x = clamp(o.x - 200 * facing(p), cam.x + 100, cam.x + viewW - 100);
+  p.y = Math.min(o.y + 40, groundY(p.x) - 230);
+  p.vy = 0;
   p.energy = Math.max(p.energy, 60);
   p.blink = 1.6;
   p.noLand = -1;
@@ -558,7 +666,7 @@ function updatePlayer(p, dt) {
     if (peckPressed && p.peckT < 0.12) {
       p.peckT = 0.2;
       p.energy = Math.min(100, p.energy + PECK_ENERGY);
-      for (let i = 0; i < 5; i++) spawnFx(p.x + 40, p.y + 20, 'seed');
+      for (let i = 0; i < 5; i++) spawnFx(p.x + 40 * facing(p), p.y + 20, 'seed');
       sfx.peck();
     }
     if ((pressed && p.energy >= 15 && p.restT > 0.3) || (p.energy >= 100 && p.peckT <= 0)) {
@@ -600,35 +708,53 @@ function updatePlayer(p, dt) {
   if (p.trick) { updateTrick(p, dt); return; }
 
   // --- fliegen ---
-  // Ein Knopfdruck = ein ganzer Kreis (gedrückt halten = weiterkreisen)
-  if (!p.circDir && turnPressed) { p.circDir = turnKey; p.phase = 0; }
-  if (p.circDir) {
-    p.phase += OMEGA * dt;
-    if (p.phase >= TAU) {
-      if (turnKey) p.phase -= TAU;
-      else { p.phase = 0; p.circDir = 0; }
-    }
+  const sp = p.sp;
+  // Drehen: ein Knopfdruck = halbe Drehung (umkehren). Gedrückt halten =
+  // weiterkreisen; beim Loslassen fliegt er nach der nächsten halben
+  // Drehung in die Richtung weiter, in die er dann schaut.
+  // Taste in Flugrichtung = ein ganzer Kreis.
+  if (!p.circDir && turnPressed) {
+    const f = facing(p);
+    p.circDir = f;                                  // schwenkt immer nach vorn (zur Kamera)
+    p.turnLeft = turnKey === f ? TAU : Math.PI;
   }
-  const yaw = p.circDir * p.phase;
+  if (p.circDir) {
+    const step = sp.omega * dt;
+    p.yaw += p.circDir * step;
+    p.turnLeft -= step;
+    p.z = clamp(p.z + Math.sin(p.yaw) * sp.omega * 0.5 * dt, -0.2, 1.2);
+    if (p.turnLeft <= 0) {
+      if (turnKey) p.turnLeft += Math.PI;
+      else { p.yaw = Math.round(p.yaw / Math.PI) * Math.PI; p.yaw = facing(p) > 0 ? 0 : Math.PI; p.circDir = 0; }
+    }
+  } else p.z -= p.z * Math.min(1, dt * 1.3);
+  p.bank += ((p.circDir ? p.circDir * 0.5 : 0) - p.bank) * Math.min(1, dt * 6);
+  p.look += (facing(p) - p.look) * Math.min(1, dt * 1.2);
+  const yaw = p.yaw;
   const th = thermalAt(p.x);
+  const alt = altOf(p.y);
+  const space = clamp((alt - SPACE_ALT) / 800, 0, 1);   // im Weltall ist man fast schwerelos
+  const sink = sp.sink * (1 - 0.6 * space);
 
   const flapping = inp.flap && p.energy > 0;
   const diving = inp.dive && !flapping;
   if (inp.flap && p.energy <= 0) p.emptyFlash = 0.6;
   if (flapping) {
-    p.vy -= 600 * dt;
-    if (p.vy < -200) p.vy = -200;
-    if (p.superT <= 0) p.energy = Math.max(0, p.energy - FLAP_COST * dt);
-    p.wingT += dt * 17;
+    p.vy -= sp.acc * dt;
+    if (p.vy < -sp.climb) p.vy = -sp.climb;
+    if (p.superT <= 0) p.energy = Math.max(0, p.energy - sp.flapCost * dt);
+    p.wingT += dt * sp.wingF;
   } else if (diving) {
     // Sturzflug: steil nach unten, kurz über dem Boden fängt er sich etwas ab
     const k = clamp((groundY(p.x) - 70 - p.y) / 140, 0, 1);
-    const target = lerp(SINK, DIVE, k);
+    const target = lerp(sink, sp.dive, k);
     p.vy += (target - p.vy) * Math.min(1, dt * 4);
   } else {
-    let target = SINK;
+    let target = sink;
     if (th.f > 0) {
-      target = p.circDir ? lerp(SINK, -140, Math.min(1, th.f * 1.6)) : lerp(SINK, 0, th.f);
+      // Thermik: kreisen = steigen, weiter oben sogar schneller
+      const lift = 140 * sp.therm * (1 + 1.2 * clamp(alt / 3000, 0, 1));
+      target = p.circDir ? lerp(sink, -lift, Math.min(1, th.f * 1.6)) : lerp(sink, 0, th.f);
     }
     p.vy += (target - p.vy) * Math.min(1, dt * 2.5);
   }
@@ -638,10 +764,10 @@ function updatePlayer(p, dt) {
   // In der Thermik hilft der Wind ein wenig in die Mitte
   if (p.circDir && th.f > 0) p.x += (th.th.x - p.x) * 0.45 * dt;
 
-  p.x += SPEED * (diving ? 1.15 : 1) * Math.cos(yaw) * dt;
+  p.x += sp.speed * (diving ? 1.15 : 1) * Math.cos(yaw) * dt;
   p.y += p.vy * dt;
   if (p.x < 60) p.x = 60;
-  if (p.y < CEIL) { p.y = CEIL; if (p.vy < 0) p.vy = 0; }
+  if (p.y < TOP_Y) { p.y = TOP_Y; if (p.vy < 0) p.vy = 0; }
 
   if (p.noLand >= 0) {
     const t = level.trees[p.noLand];
@@ -664,26 +790,33 @@ function updatePlayer(p, dt) {
 }
 
 function catchFood(p) {
-  if (p.superT > 0 && Math.random() < 0.5) spawnFx(p.x - 20, p.y + 5, 'trail', RAINBOW[Math.floor(T * 12) % 6]);
+  if (p.superT > 0 && Math.random() < 0.5) spawnFx(p.x - 20 * facing(p), p.y + 5, 'trail', RAINBOW[Math.floor(T * 12) % 6]);
   for (const b of bugs) {
     if (!b.alive) continue;
     const q = bugPos(b);
     const dx = q.x - p.x, dy = q.y - p.y;
-    const rad = b.kind === 2 ? 64 : b.kind === 3 ? 50 : 54;
-    if (dx * dx + dy * dy >= rad * rad) continue;
+    const rad = (b.kind === 2 ? 64 : b.kind === 3 ? 50 : 54) + (p.sp.size - 0.95) * 40;
+    if (b.knock || dx * dx + dy * dy >= rad * rad) continue;
+    if (b.kind === 4) {
+      // Sternenstaub
+      b.alive = false;
+      p.energy = Math.min(100, p.energy + BUG_ENERGY);
+      for (let i = 0; i < 12; i++) spawnFx(q.x, q.y, 'burst', i % 2 ? '#ffffff' : '#ffe14d');
+      sfx.ping();
+      continue;
+    }
     if (b.kind === 3) {
       // harter Schmetterling: nicht essbar
       if (p.superT > 0) {
-        // mit unbegrenzter Energie prallt er einfach weg
-        b.alive = false;
-        for (let i = 0; i < 12; i++) spawnFx(q.x, q.y, 'burst', i % 2 ? '#cfd6dc' : '#ffe14d');
+        // mit unbegrenzter Energie kann er einem nichts tun: er fliegt im hohen Bogen weg
+        b.knock = { x: q.x, y: q.y, vx: (dx >= 0 ? 1 : -1) * 420, vy: -360, t: 0 };
+        for (let i = 0; i < 12; i++) spawnFx(q.x, q.y, 'burst', i % 2 ? '#ffffff' : RAINBOW[i % 6]);
         sfx.ping();
       } else if (p.blink <= 0) {
         p.energy = Math.max(0, p.energy - HARD_HIT);
         p.blink = 1.2;
         p.vy = Math.max(p.vy, 120);
-        p.circDir = 0;
-        p.phase = 0;
+        stopTurn(p);
         p.emptyFlash = 0.8;
         for (let i = 0; i < 10; i++) spawnFx(q.x, q.y, 'burst', '#8d969f');
         sfx.clonk();
@@ -723,8 +856,8 @@ function catchFood(p) {
 function finishPlayer(p) {
   p.state = 'done';
   p.doneT = 0;
-  p.phase = 0;
   p.circDir = 0;
+  p.yaw = 0;
   p.trick = null;
   for (let i = 0; i < 16; i++) spawnFx(p.x, p.y, 'burst', i % 2 ? '#ffd21f' : p.pal.ui);
   sfx.win();
@@ -736,8 +869,7 @@ function touchGround(p) {
     p.state = 'ground';
     p.y = groundY(p.x) - 18;
     p.vy = 0;
-    p.phase = 0;
-    p.circDir = 0;
+    stopTurn(p);
     p.flapping = false;
     p.diving = false;
     p.trick = null;
@@ -752,8 +884,7 @@ function bumpGround(p) {
   p.bumpT = 0;
   p.y = groundY(p.x) - 18;
   p.vy = 0;
-  p.phase = 0;
-  p.circDir = 0;
+  stopTurn(p);
   p.flapping = false;
   p.diving = false;
   p.trick = null;
@@ -771,10 +902,9 @@ function trickOffset(tr, a) {
 function startTrick(p) {
   const kind = p.tricks.shift();
   // Looping nach oben, nur wenn ganz oben kein Platz ist, nach unten
-  const dir = kind === 0 ? (p.y - 140 < CEIL ? -1 : 1) : (Math.random() < 0.5 ? -1 : 1);
+  const dir = kind === 0 ? (p.y - 140 < Math.max(TOP_Y, ceilFor(p)) ? -1 : 1) : (Math.random() < 0.5 ? -1 : 1);
   p.trick = { kind, dir, t: 0, a: 0, off: [0, 0] };
-  p.circDir = 0;
-  p.phase = 0;
+  stopTurn(p);
   p.diving = false;
   sfx.trick();
 }
@@ -784,12 +914,13 @@ function updateTrick(p, dt) {
   const k = Math.min(1, tr.t / TRICK_DUR[tr.kind]);
   tr.a = TAU * (0.5 - 0.5 * Math.cos(Math.PI * k));
   const o = trickOffset(tr, tr.a);
-  p.x += o[0] - tr.off[0] + SPEED * TRICK_FWD[tr.kind] * dt;
+  const f = facing(p);
+  p.x += (o[0] - tr.off[0] + p.sp.speed * TRICK_FWD[tr.kind] * dt) * f;
   p.y += o[1] - tr.off[1];
   tr.off = o;
   p.flapping = false;
   p.wingT += dt * 14;
-  if (Math.random() < dt * 45) spawnFx(p.x - 15, p.y + 5, 'trail', 'hsl(' + Math.floor(T * 360) % 360 + ',95%,62%)');
+  if (Math.random() < dt * 45) spawnFx(p.x - 15 * f, p.y + 5, 'trail', 'hsl(' + Math.floor(T * 360) % 360 + ',95%,62%)');
   catchFood(p);
   if (k >= 1) {
     p.trick = null;
@@ -801,18 +932,37 @@ function updateTrick(p, dt) {
   if (p.y + 18 >= groundY(p.x)) touchGround(p);
 }
 
-// Zweispieler: niemand bremst den anderen aus. Die Kamera folgt dem
-// vorderen Vogel, wer zurückbleibt, wird vom Bildrand mitgenommen.
+// Zweispieler: niemand bremst den anderen aus. Die Kamera zeigt immer
+// beide Vögel. Wer zurückbleibt, wird vom Bildrand mitgenommen. Nach oben
+// geht es nur gemeinsam: der obere Vogel kann sich nicht weiter als
+// SPREAD_Y vom anderen entfernen.
+function ceilFor(p) {
+  let c = -Infinity;
+  for (const o of players) {
+    if (o === p || o.state === 'done' || o.state === 'bump') continue;
+    c = Math.max(c, o.y - SPREAD_Y);
+  }
+  return c;
+}
 function keepTogether() {
-  const minX = cam.x + 80;
+  const { viewW } = vpScale(viewport());
+  const live = players.filter(p => p.state !== 'bump');
+  if (live.length === 2) {
+    const [a, b] = live[0].x <= live[1].x ? live : [live[1], live[0]];
+    const minX = b.x - (viewW - 320);
+    if (a.state === 'fly' && a.x < minX) a.x = minX;
+    if (a.state === 'perched' && a.tx < minX - 10) { a.tx = a.x = Math.max(a.x, minX); takeoff(a); }
+    if (a.state === 'ground' && a.x < minX) { a.x = minX; a.pushed = 0.2; }   // hüpft mit
+  }
   for (const p of players) {
-    if (p.state === 'fly' && p.x < minX) p.x = minX;
-    if (p.state === 'perched' && p.tx < cam.x + 70) { p.tx = p.x = Math.max(p.x, minX); takeoff(p); }
-    if (p.state === 'ground' && p.x < minX) { p.x = minX; p.pushed = 0.2; }   // hüpft mit
+    if (p.state !== 'fly') continue;
+    const c = ceilFor(p);
+    if (p.y < c) { p.y = c; if (p.vy < 0) p.vy = 0; }
   }
 }
 
 function updateFx(dt) {
+  for (const b of bugs) if (b.knock) { b.knock.t += dt; if (b.knock.t > 1.6) b.alive = false; }
   for (let i = fx.length - 1; i >= 0; i--) {
     const f = fx[i];
     f.life += dt;
@@ -841,19 +991,25 @@ function vpScale(vp) {
 function updateCam(dt) {
   const { viewW } = vpScale(viewport());
   let target;
-  if (mode === 1) {
-    const p = players[0];
-    target = p.x - viewW * (p.state === 'done' ? 0.5 : 0.3);
+  let live = players.filter(p => p.state !== 'bump');
+  if (!live.length) live = players;
+  if (mode === 1 || live.length === 1) {
+    const p = live[0];
+    target = p.x - viewW * (p.state === 'done' ? 0.5 : 0.5 - 0.2 * p.look);
   } else {
-    const xs = players.filter(p => p.state !== 'bump').map(p => p.x);
-    if (!xs.length) xs.push(cam.x + viewW * 0.4);
-    const lead = Math.max(...xs), trail = Math.min(...xs);
-    target = players.every(p => p.state === 'done')
-      ? lead - viewW * 0.5
-      : Math.max((lead + trail) / 2 - viewW * 0.45, lead - viewW * 0.66);
+    const lead = Math.max(...live.map(p => p.x)), trail = Math.min(...live.map(p => p.x));
+    const look = live.reduce((a, p) => a + (p.state === 'done' ? 0 : p.look), 0) / live.length;
+    target = clamp((lead + trail) / 2 - viewW * (0.5 - 0.12 * look), lead - viewW + 160, trail - 160);
   }
-  if (cam.snap) { cam.x = target; cam.snap = false; }
-  else cam.x += (target - cam.x) * Math.min(1, dt * 1.5);
+  // nach oben: die Kamera steigt mit, bis ins Weltall
+  const ys = live.map(p => p.y);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const ty = Math.min(0, Math.max(minY - 300, maxY - 600));
+  if (cam.snap) { cam.x = target; cam.y = ty; cam.snap = false; }
+  else {
+    cam.x += (target - cam.x) * Math.min(1, dt * (mode === 2 ? 2.4 : 1.5));
+    cam.y += (ty - cam.y) * Math.min(1, dt * 3);
+  }
 }
 
 // ===================================================================
@@ -885,11 +1041,11 @@ function poly(pts, col) {
   ctx.fill();
 }
 
-// Umriss eines Flügels: (Tiefe, Spannweite)
-const WING = [[12, 0], [7, 26], [-4, 52], [-16, 64], [-28, 58], [-30, 34], [-20, 0]];
 
 function drawBird(x, y, o) {
   const P = o.pal;
+  const sp = o.sp || SPECIES[0];
+  const [ba, bb, bc] = sp.body;
   const pr = makeProj(o.yaw || 0, o.pitch || 0, o.roll || 0);
   const items = [];
 
@@ -905,31 +1061,33 @@ function drawBird(x, y, o) {
   };
 
   // Körper und Bauch
-  items.push(ell(0, 0, 0, 27, 19, 17, P.body, 0));
-  items.push(ell(6, -6, 0, 19, 12, 13, P.belly, 0.4));
+  items.push(ell(0, 0, 0, ba, bb, bc, P.body, 0));
+  items.push(ell(6 * ba / 27, -6 * bb / 19, 0, 19 * ba / 27, 12 * bb / 19, 13 * bc / 17, P.belly, 0.4));
+  if (P.throat) items.push(ell(15, 2, 0, 9, 8, 9, P.throat, 0.5));
 
   // Schwanz (flacher Fächer)
-  const tail = [[-16, 3, -6], [-46, 8, -17], [-53, 6, 0], [-46, 8, 17], [-16, 3, 6]].map(q => pr(q[0], q[1], q[2]));
-  items.push({ z: pr(-38, 6, 0)[2] - 1, draw: () => poly(tail, P.dark) });
+  const tail = TAILS[sp.tail].map(q => pr(q[0], q[1], q[2]));
+  items.push({ z: pr(-38, 6, 0)[2] - 1, draw: () => poly(tail, sp.tail === 'broad' ? (P.head || P.dark) : P.dark) });
 
   // Flügel
   const fold = o.fold || 0, th = o.theta || 0;
   const sweep = fold * 1.1, sScale = 1 - 0.35 * fold;
+  const WG = WINGS[sp.wing], S = WG.span;
   for (const side of [-1, 1]) {
     if (fold >= 1) {
       // angelegter Flügel: flaches Oval an der Körperseite
-      items.push(ell(-7, 3, side * 13, 23, 12, 6, P.dark, 0.6));
+      items.push(ell(-7, 3, side * (bc - 4), 23 * ba / 27, 12 * bb / 19, 6, P.dark, 0.6));
       continue;
     }
     const wp = (c, s) => {
       s *= sScale;
       const X = c - s * Math.sin(sweep);
       const L = s * Math.cos(sweep);
-      return pr(X + 2, 8 + L * Math.sin(th), side * (11 + L * Math.cos(th)));
+      return pr(X + 2, 8 + L * Math.sin(th), side * (bc - 6 + L * Math.cos(th)));
     };
-    const pts = WING.map(q => wp(q[0], q[1]));
+    const pts = WG.pts.map(q => wp(q[0], q[1]));
     const zc = pts.reduce((a, q) => a + q[2], 0) / pts.length;
-    const f1 = wp(-2, 14), f2 = wp(-14, 56), f3 = wp(-10, 10), f4 = wp(-24, 46);
+    const f1 = wp(-2, S * 0.22), f2 = wp(-14, S * 0.87), f3 = wp(-10, S * 0.16), f4 = wp(-24, S * 0.72);
     items.push({
       z: zc,
       draw: () => {
@@ -965,13 +1123,13 @@ function drawBird(x, y, o) {
   }
 
   // Kopf mit Schnabel, Augen und Bäckchen
-  const hx = 22, hy = 12, HR = 15;
+  const [hx, hy, HR] = sp.head, BK = sp.beak;
   const hc = pr(hx, hy, 0);
   items.push({
     z: hc[2] + 1,
     draw: () => {
-      const tip = pr(hx + 29, hy - 1, 0);
-      const ring = [[0, 5.5, 0], [0, 0, 5.5], [0, -5.5, 0], [0, 0, -5.5]].map(q => pr(hx + 11 + q[0], hy - 1 + q[1], q[2]));
+      const tip = pr(hx + BK.len, hy - BK.drop, 0);
+      const ring = [[0, BK.r, 0], [0, 0, BK.r], [0, -BK.r, 0], [0, 0, -BK.r]].map(q => pr(hx + BK.at + q[0], hy - 1 + q[1], q[2]));
       const beak = () => {
         ctx.fillStyle = P.beak;
         for (let i = 0; i < 4; i++) {
@@ -985,13 +1143,18 @@ function drawBird(x, y, o) {
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(tip[0], tip[1]);
-        const m1 = pr(hx + 11, hy - 1, 5.5), m2 = pr(hx + 11, hy - 1, -5.5);
+        const m1 = pr(hx + BK.at, hy - 1, BK.r), m2 = pr(hx + BK.at, hy - 1, -BK.r);
         ctx.lineTo(m1[2] > m2[2] ? m1[0] : m2[0], m1[2] > m2[2] ? m1[1] : m2[1]);
         ctx.stroke();
       };
       const beakBehind = tip[2] < hc[2];
       if (beakBehind) beak();
-      C(hc[0], hc[1], HR, P.body);
+      C(hc[0], hc[1], HR, P.head || P.body);
+      if (P.face) {
+        // rotes Gesicht der Schwalbe
+        const fc = pr(hx + HR * 0.55, hy - HR * 0.2, 0);
+        C(fc[0], fc[1], HR * 0.55, P.face);
+      }
       for (const side of [-1, 1]) {
         const surf = (dx, dy, dz, r) => {
           const n = Math.hypot(dx, dy, dz);
@@ -999,7 +1162,7 @@ function drawBird(x, y, o) {
         };
         const ck = surf(0.25, -0.2, side * 0.95, HR);
         const ckVis = (ck[2] - hc[2]) / HR;
-        if (ckVis > 0.1) C(ck[0], ck[1], 4 * (0.5 + 0.5 * ckVis), 'rgba(255,140,170,0.75)');
+        if (ckVis > 0.1 && !P.face) C(ck[0], ck[1], 4 * (0.5 + 0.5 * ckVis), 'rgba(255,140,170,0.75)');
         const e = surf(0.5, 0.38, side * 0.78, HR);
         const vis = (e[2] - hc[2]) / HR;
         if (vis > 0.05) {
@@ -1032,12 +1195,12 @@ function drawBird(x, y, o) {
 }
 
 function birdPose(p) {
-  const d = p.circDir, ph = p.phase;
-  const depth = d * (1 - Math.cos(ph)) / 2;          // -1 hinten .. +1 vorne
+  const depth = clamp(p.z || 0, -1, 1);              // -1 hinten .. +1 vorne
+  const sp = p.sp || SPECIES[0];
   const pose = {
-    pal: p.pal,
-    sc: 0.95 * (1 + 0.32 * depth),
-    yaw: d * ph,
+    pal: p.pal, sp,
+    sc: sp.size * (1 + 0.32 * depth),
+    yaw: p.yaw || 0,
     pitch: 0, roll: 0,
     theta: 0.12 + Math.sin(T * 2.2 + p.id) * 0.04,
     fold: 0, legs: false, depth
@@ -1054,7 +1217,7 @@ function birdPose(p) {
   }
   if (p.state === 'fly') {
     pose.pitch = clamp(-p.vy / 380, -0.75, 0.45);
-    if (d) pose.roll = d * 0.5 * Math.min(1, Math.sin(ph / 2) * 3);
+    pose.roll = p.bank || 0;
   }
   if (p.trick) {
     const tr = p.trick, a = tr.a || 0;
@@ -1062,7 +1225,7 @@ function birdPose(p) {
     pose.theta = 0.2;
     if (tr.kind === 0) { pose.pitch = tr.dir * a; pose.roll = 0; }
     else if (tr.kind === 1) { pose.roll = tr.dir * a; pose.pitch = 0.1; }
-    else { pose.yaw = tr.dir * a; pose.pitch = 0.3; pose.roll = 0; pose.theta = 0.25 + Math.sin(p.wingT) * 0.85; }
+    else { pose.yaw = (p.yaw || 0) + tr.dir * a; pose.pitch = 0.3; pose.roll = 0; pose.theta = 0.25 + Math.sin(p.wingT) * 0.85; }
   }
   return pose;
 }
@@ -1074,10 +1237,10 @@ function drawPlayer(p) {
   if (p.state === 'perched' && p.energy < 100) y += Math.sin(T * 3) * 1.5;
 
   // Schatten auf dem Boden
-  if (p.state === 'fly') {
+  if (p.state === 'fly' && groundY(p.x) - p.y < 900) {
     const gy = groundY(p.x);
     const k = clamp(1 - (gy - p.y) / 650, 0.15, 1);
-    E(p.x, gy + 4, 34 * k * pose.sc, 8 * k, 'rgba(0,60,0,' + (0.22 * k) + ')');
+    E(p.x, gy + 4, 34 * k * pose.sc, 8 * k * Math.min(1, (gy - p.y + 150) / 300), 'rgba(0,60,0,' + (0.22 * k) + ')');
   }
 
   if (p.state === 'ground' && p.pushed > 0) y -= Math.abs(Math.sin(T * 14)) * 10;
@@ -1234,9 +1397,9 @@ function drawGround(camX, viewW) {
   }
 }
 
-function drawThermal(th) {
+function drawThermal(th, vTop) {
   const gy = groundY(th.x);
-  const top = 110;
+  const top = Math.min(110, vTop);
   const g = ctx.createLinearGradient(th.x - th.hw, 0, th.x + th.hw, 0);
   g.addColorStop(0, 'rgba(255,225,140,0)');
   g.addColorStop(0.5, 'rgba(255,225,140,0.38)');
@@ -1245,15 +1408,17 @@ function drawThermal(th) {
   ctx.fillRect(th.x - th.hw, top, th.hw * 2, gy - top);
   // warmer Fleck am Boden
   E(th.x, gy + 6, th.hw * 0.8, 16, 'rgba(255,200,60,0.55)');
-  // aufsteigende Pfeile
-  const span = gy - top - 30;
+  // aufsteigende Pfeile (sie gehen bis ganz nach oben)
+  const gap = 46;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.lineWidth = 6;
-  for (let i = 0; i < 11; i++) {
-    const yy = gy - 10 - ((T * 85 + i * span / 11) % span);
+  const i0 = Math.floor((vTop - 60 + T * 85) / gap), i1 = Math.ceil((gy - 10 + T * 85) / gap);
+  for (let i = i0; i <= i1; i++) {
+    const yy = i * gap - T * 85;
+    if (yy > gy - 10 || yy < top) continue;
     const xx = th.x + Math.sin(T * 1.4 + i * 1.9) * th.hw * 0.45;
-    const a = Math.min(1, (gy - yy) / 70) * Math.min(1, (yy - top) / 70);
+    const a = Math.min(1, (gy - yy) / 70);
     ctx.strokeStyle = 'rgba(255,255,255,' + (0.85 * a) + ')';
     ctx.beginPath();
     ctx.moveTo(xx - 13, yy + 9);
@@ -1354,6 +1519,7 @@ function drawNest(front) {
 
 function drawBug(b) {
   if (b.kind === 2) { drawEvilBug(b); return; }
+  if (b.kind === 4) { drawStarFood(b); return; }
   if (b.kind === 3) { drawHardBug(b); return; }
   const q = bugPos(b);
   ctx.save();
@@ -1393,6 +1559,24 @@ function drawBug(b) {
     C(14, -3, 2, '#fff');
   }
   ctx.restore();
+}
+
+// Sternenstaub: funkelnder Stern in einer Blase
+function drawStarFood(b) {
+  const q = bugPos(b);
+  const tw = 1 + 0.15 * Math.sin(T * 7 + b.p);
+  C(q.x, q.y, 30, 'rgba(255,255,255,0.22)');
+  C(q.x, q.y, 20 * tw, 'rgba(255,240,150,0.35)');
+  ctx.save();
+  ctx.translate(q.x, q.y);
+  ctx.rotate(T * 1.5 + b.p);
+  star(0, 0, 17 * tw, '#ffd21f');
+  star(0, 0, 10 * tw, '#fff6b0');
+  ctx.restore();
+  for (let i = 0; i < 3; i++) {
+    const a = T * 2 + b.p + i * TAU / 3;
+    star(q.x + Math.cos(a) * 30, q.y + Math.sin(a) * 30, 4, '#ffffff');
+  }
 }
 
 // böser Schmetterling: groß, dunkellila, grimmig - aber lecker!
@@ -1440,6 +1624,7 @@ function drawHardBug(b) {
   const q = bugPos(b);
   ctx.save();
   ctx.translate(q.x, q.y);
+  if (b.knock) ctx.rotate(b.knock.t * 14);
   ctx.scale(1.55, 1.55);
   const flap = Math.abs(Math.sin(T * 5 + b.p));
   for (const side of [-1, 1]) {
@@ -1477,33 +1662,219 @@ function drawHardBug(b) {
   ctx.restore();
 }
 
-function drawWorld(vp, camX, birds) {
+// Himmelsfarbe nach Höhe: hellblau -> tiefblau -> dunkel -> Weltall
+const SKY = [[0, [230, 248, 255]], [250, [184, 232, 255]], [720, [79, 191, 255]], [2500, [47, 149, 240]],
+  [4500, [31, 95, 192]], [6000, [18, 39, 110]], [7200, [7, 12, 38]], [8000, [3, 4, 15]]];
+function skyCol(a) {
+  let i = 0;
+  while (i < SKY.length - 2 && a > SKY[i + 1][0]) i++;
+  const [a0, c0] = SKY[i], [a1, c1] = SKY[i + 1];
+  const k = clamp((a - a0) / (a1 - a0), 0, 1);
+  return 'rgb(' + c0.map((v, j) => Math.round(lerp(v, c1[j], k))).join(',') + ')';
+}
+
+function drawStars(camX, camY, viewW, vTop, alpha) {
+  const TILE = 900;
+  const px = camX * 0.3, py = camY * 0.3;
+  const tx0 = Math.floor(px / TILE), tx1 = Math.floor((px + viewW) / TILE);
+  const ty0 = Math.floor((py + vTop - camY) / TILE) - 1, ty1 = Math.floor((py + 720) / TILE) + 1;
+  for (let tx = tx0; tx <= tx1; tx++) for (let ty = ty0; ty <= ty1; ty++) {
+    for (let i = 0; i < 46; i++) {
+      const h1 = hash(tx * 7919 + ty * 104729 + i * 31), h2 = hash(tx * 31 + ty * 17 + i * 7.3 + 0.5), h3 = hash(i * 13 + tx + ty * 3);
+      const x = tx * TILE + h1 * TILE - px, y = ty * TILE + h2 * TILE - py;
+      const r = (1 + h3 * 2.6) * (0.75 + 0.25 * Math.sin(T * (2 + h3 * 3) + i));
+      ctx.globalAlpha = alpha * (0.5 + 0.5 * h3);
+      if (h3 > 0.93) star(x, y, r * 2.2, '#fff6c0');
+      else C(x, y, r, '#ffffff');
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawDecor(o, x) {
+  const y = o.y + Math.sin(T * 0.8 + o.p) * 12, s = o.s;
+  const dir = o.v < 0 ? -1 : 1;
+  ctx.save();
+  ctx.translate(x, y);
+  if (o.type === 'cloud') { ctx.restore(); drawCloud(x, y, s); return; }
+  ctx.scale(s, s);
+  if (o.type === 'balloon') {
+    // Heißluftballon
+    const cols = [['#ff5b4a', '#ffd21f'], ['#3e8cff', '#ffffff'], ['#a66bff', '#5fd35a'], ['#ff8a2f', '#ff5fa2']][o.c];
+    ctx.strokeStyle = '#7a5a3a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-26, 30); ctx.lineTo(-12, 78); ctx.moveTo(26, 30); ctx.lineTo(12, 78); ctx.stroke();
+    ctx.fillStyle = '#a0703c'; rr(-16, 76, 32, 22, 5); ctx.fill();
+    E(0, -10, 58, 66, cols[0]);
+    for (let i = -1; i <= 1; i += 2) E(i * 22, -10, 13, 64, cols[1]);
+    E(0, -10, 10, 66, cols[0]);
+    ctx.fillStyle = cols[0];
+    ctx.beginPath(); ctx.moveTo(-40, 32); ctx.lineTo(40, 32); ctx.lineTo(16, 62); ctx.lineTo(-16, 62); ctx.closePath(); ctx.fill();
+    C(-20, -38, 12, 'rgba(255,255,255,0.35)');
+  } else if (o.type === 'flock') {
+    // kleine Vogelschar im V
+    ctx.strokeStyle = 'rgba(40,60,90,0.75)'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+    for (let i = 0; i < 5; i++) {
+      const bx = -dir * Math.abs(i - 2) * 34, by = Math.abs(i - 2) * 20 - 20;
+      const w = Math.sin(T * 9 + i) * 6;
+      ctx.beginPath(); ctx.moveTo(bx - 12, by - 4 + w); ctx.quadraticCurveTo(bx - 5, by - 6, bx, by); ctx.quadraticCurveTo(bx + 5, by - 6, bx + 12, by - 4 + w); ctx.stroke();
+    }
+  } else if (o.type === 'plane') {
+    // Propellerflugzeug
+    ctx.scale(dir, 1);
+    const col = ['#ffcc00', '#ff5b4a', '#4cd964', '#3e8cff'][o.c];
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.moveTo(-70, -6); ctx.lineTo(-86, -34); ctx.lineTo(-72, -34); ctx.lineTo(-50, -8); ctx.closePath(); ctx.fill();
+    E(0, 0, 70, 17, col);
+    E(-10, 4, 20, 46, 'rgba(0,0,0,0.12)', 0.15);
+    E(-10, 0, 18, 44, col, 0.15);
+    E(26, -10, 16, 10, '#bfe8ff');
+    C(70, 0, 7, '#555');
+    const pr = Math.abs(Math.sin(T * 40)) * 26 + 4;
+    E(75, 0, 4, pr, 'rgba(80,80,80,0.6)');
+    C(-30, -2, 5, '#fff'); C(-12, -3, 5, '#fff');
+  } else if (o.type === 'jet') {
+    // Verkehrsflugzeug mit Kondensstreifen
+    ctx.scale(dir, 1);
+    const g = ctx.createLinearGradient(-900, 0, -120, 0);
+    g.addColorStop(0, 'rgba(255,255,255,0)');
+    g.addColorStop(1, 'rgba(255,255,255,0.75)');
+    ctx.fillStyle = g;
+    ctx.fillRect(-900, 4, 780, 7);
+    ctx.fillRect(-900, 16, 780, 7);
+    ctx.fillStyle = '#e8eef5';
+    ctx.beginPath(); ctx.moveTo(-100, -4); ctx.lineTo(-128, -52); ctx.lineTo(-104, -52); ctx.lineTo(-62, -8); ctx.closePath(); ctx.fill();
+    E(0, 0, 120, 20, '#ffffff');
+    ctx.fillStyle = '#3e8cff'; ctx.fillRect(-100, 4, 205, 5);
+    ctx.fillStyle = '#d6dee8';
+    ctx.beginPath(); ctx.moveTo(10, 4); ctx.lineTo(-40, 50); ctx.lineTo(-62, 50); ctx.lineTo(-30, 4); ctx.closePath(); ctx.fill();
+    E(-38, 30, 16, 7, '#b0bccb');
+    for (let i = 0; i < 8; i++) C(-70 + i * 20, -5, 3.5, '#5a7ea8');
+    E(100, -6, 14, 7, '#5a7ea8');
+  } else if (o.type === 'zeppelin') {
+    ctx.fillStyle = '#c9ced6';
+    ctx.beginPath(); ctx.moveTo(-170, 0); ctx.lineTo(-215, -40); ctx.lineTo(-200, 0); ctx.lineTo(-215, 40); ctx.closePath(); ctx.fill();
+    E(0, 0, 190, 58, '#e7ebf0');
+    E(0, -16, 170, 26, 'rgba(255,255,255,0.6)');
+    ctx.fillStyle = '#ff5b4a'; ctx.fillRect(-120, -4, 240, 10);
+    ctx.fillStyle = '#9aa4ad'; rr(-30, 52, 60, 18, 6); ctx.fill();
+    for (let i = 0; i < 3; i++) C(-16 + i * 16, 61, 4, '#bfe8ff');
+  } else if (o.type === 'wballoon') {
+    // Wetterballon
+    ctx.strokeStyle = '#666'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, 40); ctx.lineTo(0, 110); ctx.stroke();
+    ctx.fillStyle = '#ff9a2f'; ctx.fillRect(-10, 110, 20, 16);
+    C(0, 0, 44, '#f5f5f5');
+    C(-14, -14, 12, 'rgba(255,255,255,0.9)');
+  } else if (o.type === 'rocket') {
+    // Rakete, die nach oben fliegt
+    ctx.translate(0, -((T * 70 + o.p * 300) % 900) + 450);
+    const fl = 30 + Math.sin(T * 30) * 8;
+    ctx.fillStyle = '#ffb300';
+    ctx.beginPath(); ctx.moveTo(-14, 60); ctx.lineTo(0, 60 + fl * 2); ctx.lineTo(14, 60); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ff5b2f';
+    ctx.beginPath(); ctx.moveTo(-8, 60); ctx.lineTo(0, 60 + fl * 1.2); ctx.lineTo(8, 60); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ff4a4a';
+    ctx.beginPath(); ctx.moveTo(-22, 30); ctx.lineTo(-40, 66); ctx.lineTo(-18, 60); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(22, 30); ctx.lineTo(40, 66); ctx.lineTo(18, 60); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#f2f4f7';
+    ctx.beginPath(); ctx.moveTo(0, -70); ctx.quadraticCurveTo(28, -30, 22, 62); ctx.lineTo(-22, 62); ctx.quadraticCurveTo(-28, -30, 0, -70); ctx.fill();
+    ctx.fillStyle = '#ff4a4a';
+    ctx.beginPath(); ctx.moveTo(0, -70); ctx.quadraticCurveTo(14, -52, 17, -38); ctx.lineTo(-17, -38); ctx.quadraticCurveTo(-14, -52, 0, -70); ctx.fill();
+    C(0, -6, 11, '#3e8cff'); C(-3, -9, 4, '#bfe8ff');
+  } else if (o.type === 'satellite') {
+    ctx.rotate(Math.sin(T * 0.5 + o.p) * 0.4);
+    ctx.fillStyle = '#2f6fd6';
+    for (const sd of [-1, 1]) {
+      ctx.fillRect(sd > 0 ? 34 : -104, -16, 70, 32);
+      ctx.strokeStyle = '#9cc4ff'; ctx.lineWidth = 2;
+      for (let i = 1; i < 4; i++) { const xx = (sd > 0 ? 34 : -104) + i * 17.5; ctx.beginPath(); ctx.moveTo(xx, -16); ctx.lineTo(xx, 16); ctx.stroke(); }
+    }
+    ctx.fillStyle = '#c9ced6'; ctx.fillRect(-34, -4, 68, 8);
+    ctx.fillStyle = '#e8b530'; rr(-24, -24, 48, 48, 6); ctx.fill();
+    ctx.strokeStyle = '#ccc'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, -24); ctx.lineTo(0, -46); ctx.stroke();
+    C(0, -48, 6, Math.floor(T * 2) % 2 ? '#ff4a4a' : '#ffd21f');
+  } else if (o.type === 'planet') {
+    const col = [['#ff9a5a', '#ffd0a0'], ['#7ab8ff', '#d0e6ff'], ['#c08bff', '#f0d8ff'], ['#5fd3a0', '#c8ffe6']][o.c];
+    ctx.strokeStyle = 'rgba(255,230,160,0.8)'; ctx.lineWidth = 12;
+    ctx.beginPath(); ctx.ellipse(0, 0, 240, 56, -0.25, Math.PI, TAU); ctx.stroke();
+    C(0, 0, 150, col[0]);
+    ctx.save(); ctx.beginPath(); ctx.arc(0, 0, 150, 0, TAU); ctx.clip();
+    for (let i = -2; i <= 2; i++) E(0, i * 52, 170, 14, col[1], -0.25);
+    C(60, 50, 160, 'rgba(0,0,20,0.18)');
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(255,230,160,0.8)'; ctx.lineWidth = 12;
+    ctx.beginPath(); ctx.ellipse(0, 0, 240, 56, -0.25, 0, Math.PI); ctx.stroke();
+  } else if (o.type === 'moon') {
+    C(0, 0, 130, '#e9e6d8');
+    for (const [cx, cy, r] of [[-50, -40, 24], [40, -60, 16], [60, 30, 28], [-30, 60, 18], [-80, 20, 12]]) C(cx, cy, r, '#cfcbb8');
+    C(-30, -10, 9, '#6b6a5e'); C(30, -10, 9, '#6b6a5e');
+    ctx.strokeStyle = '#6b6a5e'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0, 10, 32, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke();
+  } else if (o.type === 'astro') {
+    // winkender Astronaut
+    ctx.rotate(Math.sin(T * 0.7 + o.p) * 0.3);
+    ctx.fillStyle = '#d9dee6'; rr(-26, 24, 52, 30, 10); ctx.fill();
+    ctx.fillStyle = '#f5f7fa';
+    rr(-22, -10, 44, 52, 14); ctx.fill();
+    rr(-20, 38, 16, 34, 7); ctx.fill(); rr(4, 38, 16, 34, 7); ctx.fill();
+    ctx.save(); ctx.translate(22, 0); ctx.rotate(-1.2 + Math.sin(T * 5) * 0.4); rr(-6, -4, 12, 38, 6); ctx.fill(); ctx.restore();
+    rr(-34, -2, 12, 36, 6); ctx.fill();
+    ctx.fillStyle = '#ff5b4a'; ctx.fillRect(-10, 6, 20, 12);
+    C(0, -30, 28, '#f5f7fa');
+    E(4, -30, 19, 15, '#2f5f9a');
+    E(-2, -35, 6, 4, 'rgba(255,255,255,0.7)');
+  } else if (o.type === 'ufo') {
+    // freundliches Ufo
+    ctx.translate(0, Math.sin(T * 2 + o.p) * 14);
+    E(0, -16, 34, 30, 'rgba(170,240,255,0.8)');
+    C(0, -18, 14, '#7ee07e'); C(-5, -22, 3, '#222'); C(5, -22, 3, '#222');
+    E(0, 4, 90, 24, '#9aa4ad');
+    E(0, -2, 80, 14, '#c9ced6');
+    for (let i = 0; i < 6; i++) C(-62 + i * 25, 10, 6, ['#ff4a4a', '#ffd21f', '#4cd964', '#3e8cff'][(i + Math.floor(T * 4)) % 4]);
+  }
+  ctx.restore();
+}
+
+function drawWorld(vp, camX, birds, camY) {
+  camY = camY || 0;
   const { s, oy, viewW } = vpScale(vp);
+  const vTop = camY - oy / s;              // oberste sichtbare Welt-Höhe
   ctx.save();
   ctx.beginPath();
   ctx.rect(vp.x, vp.y, vp.w, vp.h);
   ctx.clip();
 
   const g = ctx.createLinearGradient(0, vp.y, 0, vp.y + vp.h);
-  g.addColorStop(0, '#4fbfff');
-  g.addColorStop(0.65, '#b8e8ff');
-  g.addColorStop(1, '#e6f8ff');
+  for (let i = 0; i <= 6; i++) {
+    const wy = lerp(vTop, camY + WORLD_H, i / 6);
+    g.addColorStop(i / 6, skyCol(WORLD_H - wy));
+  }
   ctx.fillStyle = g;
   ctx.fillRect(vp.x, vp.y, vp.w, vp.h);
 
   ctx.translate(vp.x, vp.y + oy);
   ctx.scale(s, s);
 
-  drawSun(viewW);
-  drawCloudLayer(camX * 0.15, viewW);
-  drawHills(camX * 0.25, viewW, 470, 60, 0.0016, '#a6dfc0', 1, '#7cc79a');
-  drawHills(camX * 0.5, viewW, 540, 45, 0.0027, '#86d07c', 2, '#4fae58');
+  const starA = clamp((WORLD_H - (camY + 360) - 4600) / 1600, 0, 1);
+  if (starA > 0) drawStars(camX, camY, viewW, vTop, starA);
+  ctx.save(); ctx.translate(0, -camY * 0.12); drawSun(viewW); ctx.restore();
+  ctx.save(); ctx.translate(0, -camY * 0.5); drawCloudLayer(camX * 0.15, viewW); ctx.restore();
+  ctx.save(); ctx.translate(0, -camY * 0.6); drawHills(camX * 0.25, viewW, 470, 60, 0.0016, '#a6dfc0', 1, '#7cc79a'); ctx.restore();
+  ctx.save(); ctx.translate(0, -camY * 0.8); drawHills(camX * 0.5, viewW, 540, 45, 0.0027, '#86d07c', 2, '#4fae58'); ctx.restore();
 
   ctx.save();
-  ctx.translate(-camX, 0);
+  ctx.translate(-camX, -camY);
   const vis = (x, m) => x > camX - m && x < camX + viewW + m;
 
-  for (const th of level.thermals) if (vis(th.x, 260)) drawThermal(th);
+  if (camY < -100) {
+    for (const o of level.decor) {
+      if (o.y < vTop - 500 || o.y > camY + WORLD_H + 300) continue;
+      const x = decorX(o);
+      if (vis(x, o.type === 'jet' ? 1000 : 450)) drawDecor(o, x);
+    }
+  }
+  for (const th of level.thermals) if (vis(th.x, 260)) drawThermal(th, vTop);
   const finVis = vis(LEVEL_LEN, 700);
   if (finVis) drawFinishBack();
   drawGround(camX, viewW);
@@ -1551,7 +1922,7 @@ function hudLayout() {
 function fsButton() {
   if (!fsAvail) return null;
   const L = hudLayout();
-  if (gameState === 'menu') return { x: L.hx, y: L.pad + L.hr, r: L.hr };
+  if (gameState !== 'play') return { x: L.hx, y: L.pad + L.hr, r: L.hr };
   return { x: L.hx, y: L.hy + L.hr * (touchMode ? 5 : 2.5), r: L.hr };
 }
 function drawFSButton() {
@@ -1615,17 +1986,19 @@ function drawCircleArrow(x, y, r, dir, active) {
     ctx.closePath();
     ctx.fill();
   } else {
-    const rr2 = r * 0.5;
-    const a0 = -Math.PI * 0.5 + 0.5, a1 = -Math.PI * 0.5 + TAU - 0.5;
+    // Wende-Pfeil: unten nach rechts, Bogen, oben zurück nach links (umdrehen)
     if (dir > 0) ctx.scale(-1, 1);
+    const rr2 = r * 0.3;
     ctx.beginPath();
-    ctx.arc(0, 0, rr2, a0, a1);
+    ctx.moveTo(-r * 0.05, rr2);
+    ctx.lineTo(r * 0.12, rr2);
+    ctx.arc(r * 0.12, 0, rr2, Math.PI / 2, -Math.PI / 2, true);
+    ctx.lineTo(-r * 0.2, -rr2);
     ctx.stroke();
-    const hx = Math.cos(a0) * rr2, hy = Math.sin(a0) * rr2;
     ctx.beginPath();
-    ctx.moveTo(hx + r * 0.22, hy - r * 0.02);
-    ctx.lineTo(hx - r * 0.12, hy - r * 0.24);
-    ctx.lineTo(hx - r * 0.1, hy + r * 0.22);
+    ctx.moveTo(-r * 0.48, -rr2);
+    ctx.lineTo(-r * 0.18, -rr2 - r * 0.24);
+    ctx.lineTo(-r * 0.18, -rr2 + r * 0.24);
     ctx.closePath();
     ctx.fill();
   }
@@ -1647,7 +2020,7 @@ function drawEnergy(L, bar, p) {
   const ix = bar.x - 26 * hs, iy = bar.y + L.eH / 2;
   if (mode === 2) {
     C(ix, iy, 19 * hs, 'rgba(255,255,255,0.7)');
-    drawBird(ix - 2 * hs, iy + 3 * hs, { pal: p.pal, sc: 0.36 * hs, yaw: 0.5, theta: 0.3 });
+    drawBird(ix - 2 * hs, iy + 3 * hs, { pal: p.pal, sp: p.sp, sc: 0.36 * hs * 0.95 / p.sp.size, yaw: 0.5, theta: 0.3 });
   } else {
     ctx.save();
     ctx.translate(ix + 6 * hs, iy);
@@ -1736,25 +2109,12 @@ function drawHUD() {
   for (let i = players.length - 1; i >= 0; i--) {
     const p = players[i];
     drawBird(L.px0 + bw * clamp(p.x / LEVEL_LEN, 0, 1), L.py - 4 * hs + i * 10 * hs,
-      { pal: p.pal, sc: 0.4 * hs, yaw: 0, theta: 0.25 + Math.sin(T * 10 + i) * 0.6 });
+      { pal: p.pal, sp: p.sp, sc: 0.4 * hs * 0.95 / p.sp.size, yaw: facing(p) > 0 ? 0 : Math.PI, theta: 0.25 + Math.sin(T * 10 + i) * 0.6 });
   }
 
   // ---- Haus-Knopf (zurück zum Start) ----
-  C(L.hx, L.hy, L.hr, 'rgba(255,255,255,0.8)');
-  ctx.fillStyle = '#3d7fc4';
-  const u = L.hr / 24;
-  ctx.beginPath();
-  ctx.moveTo(L.hx, L.hy - 13 * u);
-  ctx.lineTo(L.hx + 13 * u, L.hy - 1 * u);
-  ctx.lineTo(L.hx + 9 * u, L.hy - 1 * u);
-  ctx.lineTo(L.hx + 9 * u, L.hy + 11 * u);
-  ctx.lineTo(L.hx - 9 * u, L.hy + 11 * u);
-  ctx.lineTo(L.hx - 9 * u, L.hy - 1 * u);
-  ctx.lineTo(L.hx - 13 * u, L.hy - 1 * u);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(L.hx - 3 * u, L.hy + 3 * u, 6 * u, 8 * u);
+  drawHome(L.hx, L.hy, L.hr);
+  drawAltimeter(L);
 
   // ---- Hilfe-Knopf (Gesten-Anleitung), nur auf Touch-Geräten ----
   if (touchMode) {
@@ -1779,7 +2139,7 @@ function drawHUD() {
       for (const b of touchButtons(z)) {
         if (b.act === 'peck') {
           C(b.x, b.y, b.r, 'rgba(255,255,255,0.85)');
-          drawBird(b.x - b.r * 0.2, b.y + b.r * 0.1, { pal: p.pal, sc: b.r / 70, pitch: -0.8 + 0.25 * Math.sin(T * 10), fold: 1, theta: -1.2 });
+          drawBird(b.x - b.r * 0.2, b.y + b.r * 0.1, { pal: p.pal, sp: p.sp, sc: b.r / 70 * 0.95 / p.sp.size, pitch: -0.8 + 0.25 * Math.sin(T * 10), fold: 1, theta: -1.2 });
           for (const [dx, a] of [[0.35, 0.4], [0.5, -0.4]]) E(b.x + b.r * dx, b.y + b.r * 0.5, b.r * 0.09, b.r * 0.06, '#c58a3a', a);
         } else if (b.act === 'trick') {
           C(b.x, b.y, b.r, 'rgba(255,255,255,0.8)');
@@ -1791,6 +2151,68 @@ function drawHUD() {
       }
     }
   }
+}
+
+function drawHome(x, y, r) {
+  C(x, y, r, 'rgba(255,255,255,0.8)');
+  ctx.fillStyle = '#3d7fc4';
+  const u = r / 24;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 13 * u);
+  ctx.lineTo(x + 13 * u, y - 1 * u);
+  ctx.lineTo(x + 9 * u, y - 1 * u);
+  ctx.lineTo(x + 9 * u, y + 11 * u);
+  ctx.lineTo(x - 9 * u, y + 11 * u);
+  ctx.lineTo(x - 9 * u, y - 1 * u);
+  ctx.lineTo(x - 13 * u, y - 1 * u);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(x - 3 * u, y + 3 * u, 6 * u, 8 * u);
+}
+
+// Höhenmesser am rechten Rand: Wolken, Flugzeuge, Weltall
+let altShow = 0;
+function drawAltimeter(L) {
+  const maxAlt = Math.max(...players.map(p => altOf(p.y)));
+  altShow += ((maxAlt > 520 ? 1 : 0) - altShow) * 0.06;
+  if (altShow < 0.02) return;
+  const hs = L.hs, fb = fsButton();
+  const x = W - L.pad - L.hr;
+  const y0 = (fb ? fb.y : (touchMode ? L.gy : L.hy)) + L.hr * 2.2;
+  const y1 = H - (touchMode ? L.pad + Math.min(44 * hs + 6, W / 7.5) * 2 + 40 * hs : 50 * hs);
+  if (y1 - y0 < 120) return;
+  const w = 14 * hs;
+  ctx.save();
+  ctx.globalAlpha = altShow;
+  const g = ctx.createLinearGradient(0, y1, 0, y0);
+  g.addColorStop(0, '#74d65c');
+  g.addColorStop(0.06, '#b8e8ff');
+  g.addColorStop(0.4, '#2f95f0');
+  g.addColorStop(0.7, '#12276e');
+  g.addColorStop(1, '#03040f');
+  ctx.fillStyle = 'rgba(0,40,80,0.2)';
+  rr(x - w / 2, y0 + 3 * hs, w, y1 - y0, w / 2); ctx.fill();
+  ctx.fillStyle = g;
+  rr(x - w / 2, y0, w, y1 - y0, w / 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 2.5 * hs;
+  rr(x - w / 2, y0, w, y1 - y0, w / 2); ctx.stroke();
+  const ay = (a) => y1 - clamp(a / TOP_ALT, 0, 1) * (y1 - y0);
+  // Wegmarken: Wolke, Flugzeug, Stern
+  drawCloud(x - 24 * hs, ay(1500), 0.17 * hs);
+  ctx.save(); ctx.translate(x - 24 * hs, ay(3600)); ctx.scale(0.13 * hs, 0.13 * hs);
+  ctx.fillStyle = '#fff'; E(0, 0, 70, 17, '#fff'); E(-10, 0, 18, 44, '#fff', 0.15);
+  ctx.beginPath(); ctx.moveTo(-70, -6); ctx.lineTo(-86, -34); ctx.lineTo(-72, -34); ctx.lineTo(-50, -8); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  star(x - 24 * hs, ay(6600), 8 * hs, '#ffe14d');
+  for (let i = players.length - 1; i >= 0; i--) {
+    const p = players[i];
+    const by = ay(altOf(p.y));
+    C(x, by, 11 * hs, '#fff');
+    C(x, by, 8 * hs, p.pal.ui);
+  }
+  ctx.restore();
 }
 
 // Fingerspitze mit Berührungs-Kringeln
@@ -1870,7 +2292,8 @@ function drawHints() {
       const xx = cx - dir * sw + dir * 2 * sw * k;
       trail([[cx - dir * sw, gy], [xx, gy]]);
       drawFingerTip(xx, gy, fr, false);
-      bird({ yaw: TAU * cyc, roll: 0.45 });
+      const ke = k < 0.7 ? 0.5 - 0.5 * Math.cos(Math.PI * k / 0.7) : 1;
+      bird({ yaw: dir < 0 ? Math.PI * ke : Math.PI * (1 - ke), roll: ke > 0 && ke < 1 ? 0.45 : 0 });
     } else if (i === 3) {
       // Kreis malen -> Trick
       const a = TAU * cyc - Math.PI / 2;
@@ -2002,18 +2425,19 @@ function drawKeyGroup(cx, y, k, top, bottom, dotCol, trickKey, peckKey) {
 }
 
 // Vorführ-Vogel im Startbildschirm: segelt, flattert und fliegt Kreise
-const demo = { id: 0, pal: PAL[0], state: 'fly', phase: 0, circDir: 0, wingT: 0, flapping: false, diving: false, vy: 0 };
+const demo = { id: 0, pal: PAL[0], state: 'fly', yaw: 0, z: 0, bank: 0, circDir: 0, wingT: 0, flapping: false, diving: false, vy: 0 };
 function updateDemo(dt) {
   const c = T % 8;
-  demo.circDir = c > 5 ? 1 : 0;
-  demo.phase = c > 5 ? (c - 5) / 3 * TAU : 0;
+  demo.yaw = c > 5 ? (c - 5) / 3 * TAU : 0;
+  demo.z = (1 - Math.cos(demo.yaw)) / 2;
+  demo.bank = c > 5 ? 0.5 * Math.min(1, Math.sin(demo.yaw / 2) * 3) : 0;
   demo.flapping = c < 2.2;
   demo.diving = c > 3.4 && c < 4.4;
   demo.vy = demo.flapping ? -160 : demo.diving ? 200 : 30;
   if (demo.flapping) demo.wingT += dt * 16;
   const lt = T % 16;
   demo.trick = lt > 13.6 && lt < 15.1 ? { kind: 0, dir: 1, a: TAU * (0.5 - 0.5 * Math.cos(Math.PI * (lt - 13.6) / 1.5)) } : null;
-  if (demo.trick) { demo.circDir = 0; demo.phase = 0; }
+  if (demo.trick) { demo.yaw = 0; demo.z = 0; demo.bank = 0; }
 }
 
 let mouseX = -1, mouseY = -1;
@@ -2027,7 +2451,7 @@ function renderMenu() {
     depth: pose.depth,
     draw: () => {
       const o = demo.trick ? trickOffset(demo.trick, demo.trick.a) : [0, 0];
-      drawBird(camX + viewW * 0.17 + Math.sin(demo.phase) * 70 + o[0], dy + o[1], pose);
+      drawBird(camX + viewW * 0.17 + Math.sin(demo.yaw) * 70 + o[0], dy + o[1], pose);
     }
   }]);
 
@@ -2075,6 +2499,135 @@ function renderMenu() {
     }
   }
   drawFSButton();
+}
+
+// ===================================================================
+//  Vogel-Auswahl
+// ===================================================================
+function selectLayout() {
+  const rows = mode;
+  const hs = clamp(Math.min(H / 680, W / 1000), 0.55, 1.25);
+  const top = 70 * hs + 10, sbH = Math.min(84, H * 0.12) * Math.max(0.8, hs);
+  const gap = Math.max(10, 18 * hs);
+  const availH = H - top - sbH - gap * 3;
+  const cw = Math.min((W - 40 - gap * 3 - (mode === 2 ? 50 * hs : 0)) / 4, (availH / rows - gap) / 1.3, 250);
+  const ch = cw * 1.3;
+  const total = cw * 4 + gap * 3;
+  const x0 = (W - total) / 2 + (mode === 2 ? 22 * hs : 0);
+  const y0 = top + (availH - (ch * rows + gap * (rows - 1))) / 2;
+  const cards = [];
+  for (let r = 0; r < rows; r++) for (let i = 0; i < 4; i++) {
+    cards.push({ x: x0 + i * (cw + gap), y: y0 + r * (ch + gap), w: cw, h: ch, pl: r, sp: i });
+  }
+  const bw = Math.min(W * 0.34, 300), bh = sbH;
+  const start = { x: (W - bw) / 2, y: y0 + ch * rows + gap * (rows - 1) + gap * 1.4, w: bw, h: bh };
+  const homeR = 24 * hs, home = { x: 14 * hs + 4 + homeR, y: 14 * hs + 4 + homeR, r: homeR };
+  return { cards, start, home, hs, x0 };
+}
+
+// kleines Bild für eine Eigenschaft: 0 = segeln, 1 = sparsam steigen, 2 = Tempo
+function drawStatIcon(k, x, y, u) {
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (k === 0) {
+    // segelnder Vogel mit gerader Bahn
+    ctx.strokeStyle = 'rgba(61,127,196,0.45)'; ctx.lineWidth = 2.5 * u; ctx.setLineDash([3 * u, 4 * u]);
+    ctx.beginPath(); ctx.moveTo(x - 13 * u, y + 2 * u); ctx.lineTo(x + 13 * u, y + 6 * u); ctx.stroke(); ctx.setLineDash([]);
+    ctx.strokeStyle = '#3d7fc4'; ctx.lineWidth = 3 * u;
+    ctx.beginPath(); ctx.moveTo(x - 11 * u, y - 2 * u); ctx.quadraticCurveTo(x - 5 * u, y - 7 * u, x, y - 3 * u); ctx.quadraticCurveTo(x + 5 * u, y - 7 * u, x + 11 * u, y - 2 * u); ctx.stroke();
+  } else if (k === 1) {
+    // Pfeil nach oben und Biene (Energie)
+    arrow(x - 6 * u, y, -1, 150 * u * 0.9);
+    ctx.save(); ctx.translate(x + 8 * u, y + 1 * u); ctx.scale(0.42 * u, 0.42 * u);
+    E(0, 0, 13, 9, '#ffd21f'); ctx.fillStyle = '#333'; ctx.fillRect(-5, -8, 4, 16); ctx.fillRect(3, -8, 4, 16); C(12, -1, 6, '#333');
+    ctx.restore();
+  } else {
+    // zwei Pfeilspitzen: schnell
+    ctx.strokeStyle = '#ff8a2f'; ctx.lineWidth = 3.4 * u;
+    for (const dx of [-6, 3]) {
+      ctx.beginPath(); ctx.moveTo(x + dx * u - 4 * u, y - 7 * u); ctx.lineTo(x + dx * u + 3 * u, y); ctx.lineTo(x + dx * u - 4 * u, y + 7 * u); ctx.stroke();
+    }
+  }
+}
+
+function renderSelect() {
+  const vp = viewport();
+  const camX = 400 + (T * 140) % (LEVEL_LEN - 3000);
+  drawWorld(vp, camX, []);
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  ctx.fillRect(0, 0, W, H);
+  const SL = selectLayout(), hs = SL.hs;
+  for (const c of SL.cards) {
+    const sp = SPECIES[c.sp];
+    const sel = chosen[c.pl] === c.sp;
+    const hover = mouseX >= c.x && mouseX <= c.x + c.w && mouseY >= c.y && mouseY <= c.y + c.h;
+    const sc = sel ? 1.05 + 0.015 * Math.sin(T * 5) : (hover ? 1.03 : 1);
+    ctx.save();
+    ctx.translate(c.x + c.w / 2, c.y + c.h / 2);
+    ctx.scale(sc, sc);
+    ctx.translate(-c.w / 2, -c.h / 2);
+    ctx.fillStyle = 'rgba(0,40,80,0.25)';
+    rr(0, 7, c.w, c.h, c.w * 0.1); ctx.fill();
+    ctx.fillStyle = sel ? '#ffffff' : 'rgba(255,255,255,0.86)';
+    rr(0, 0, c.w, c.h, c.w * 0.1); ctx.fill();
+    if (sel) {
+      ctx.strokeStyle = PAL[c.pl].ui;
+      ctx.lineWidth = Math.max(4, c.w * 0.04);
+      rr(0, 0, c.w, c.h, c.w * 0.1); ctx.stroke();
+    }
+    // der Vogel: Adler segelt viel, Kolibri schwirrt
+    const u = c.w / 200;
+    const glide = sp.sink < 30 ? (Math.sin(T * 1.3 + c.sp) > 0.3) : false;
+    const theta = glide ? 0.1 : 0.25 + Math.sin(T * sp.wingF * 0.9 + c.sp) * 0.85;
+    const bob = Math.sin(T * 2 + c.sp) * 4 * u;
+    drawBird(c.w / 2 - 6 * u, c.h * 0.3 + bob, { pal: sp.pals[c.pl], sp, sc: u * 1.15 * Math.sqrt(sp.size / 0.95), yaw: 0.35, pitch: 0.12, theta, roll: sel ? Math.sin(T * 3) * 0.15 : 0 });
+    // Eigenschaften: Bild und Punkte
+    for (let k = 0; k < 3; k++) {
+      const ry = c.h * (0.62 + k * 0.125);
+      drawStatIcon(k, c.w * 0.2, ry, u * 1.1);
+      for (let d = 0; d < 5; d++) {
+        C(c.w * (0.38 + d * 0.12), ry, 7.5 * u, d < sp.stats[k] ? ['#4cd964', '#ffc21f', '#ff8a2f'][k] : 'rgba(0,40,80,0.13)');
+      }
+    }
+    ctx.restore();
+  }
+  // Zweispieler: Farbpunkt und Tasten vor jeder Reihe
+  if (mode === 2) {
+    for (let r = 0; r < 2; r++) {
+      const c = SL.cards[r * 4];
+      const cx = c.x - 30 * hs, cy = c.y + c.h * 0.3;
+      C(cx, cy, 15 * hs, '#fff');
+      C(cx, cy, 11 * hs, PAL[r].ui);
+      if (!touchMode) {
+        const k = 22 * hs;
+        drawKey(cx - k / 2, cy + 24 * hs, k, k * 0.85, r ? '←' : 'A');
+        drawKey(cx - k / 2, cy + 24 * hs + k, k, k * 0.85, r ? '→' : 'D');
+      }
+    }
+  }
+  // Start-Knopf
+  const b = SL.start;
+  const bs = 1 + 0.03 * Math.sin(T * 4);
+  ctx.save();
+  ctx.translate(b.x + b.w / 2, b.y + b.h / 2);
+  ctx.scale(bs, bs);
+  ctx.fillStyle = 'rgba(0,40,80,0.25)';
+  rr(-b.w / 2, -b.h / 2 + 7, b.w, b.h, b.h / 2); ctx.fill();
+  ctx.fillStyle = '#4cd964';
+  rr(-b.w / 2, -b.h / 2, b.w, b.h, b.h / 2); ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 5;
+  rr(-b.w / 2, -b.h / 2, b.w, b.h, b.h / 2); ctx.stroke();
+  outlinedText('Start', 0, 2, Math.round(b.h * 0.5), '#fff', '#2a9d45');
+  ctx.restore();
+  drawHome(SL.home.x, SL.home.y, SL.home.r);
+  drawFSButton();
+}
+
+function openSelect(n) {
+  mode = n;
+  gameState = 'select';
+  pointers.clear();
+  sfx.take();
 }
 
 function replayButton() {
@@ -2134,8 +2687,26 @@ window.addEventListener('keydown', (e) => {
   tapped.add(e.code);
   if (e.code === 'KeyF') { toggleFS(); return; }
   if (gameState === 'menu') {
-    if (e.code === 'Digit1' || e.code === 'Numpad1' || e.code === 'Space' || e.code === 'Enter') startGame(1);
-    else if (e.code === 'Digit2' || e.code === 'Numpad2') startGame(2);
+    if (e.code === 'Digit1' || e.code === 'Numpad1' || e.code === 'Space' || e.code === 'Enter') openSelect(1);
+    else if (e.code === 'Digit2' || e.code === 'Numpad2') openSelect(2);
+    return;
+  }
+  if (gameState === 'select') {
+    const n = SPECIES.length;
+    const move = (pl, d) => { chosen[pl] = (chosen[pl] + d + n) % n; sfx.ping(); };
+    if (mode === 1) {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') move(0, -1);
+      else if (e.code === 'ArrowRight' || e.code === 'KeyD') move(0, 1);
+      else if (/^Digit[1-4]$/.test(e.code)) { chosen[0] = +e.code[5] - 1; sfx.ping(); }
+      else if (['Space', 'Enter', 'NumpadEnter', 'KeyS', 'ArrowDown'].includes(e.code)) startGame(1);
+    } else {
+      if (e.code === 'KeyA') move(0, -1);
+      else if (e.code === 'KeyD') move(0, 1);
+      else if (e.code === 'ArrowLeft') move(1, -1);
+      else if (e.code === 'ArrowRight') move(1, 1);
+      else if (['Space', 'Enter', 'NumpadEnter'].includes(e.code)) startGame(2);
+    }
+    if (e.code === 'Escape') goMenu();
     return;
   }
   if (e.code === 'Escape') { goMenu(); return; }
@@ -2162,8 +2733,21 @@ cv.addEventListener('pointerdown', (e) => {
   if (gameState === 'menu') {
     for (const b of menuLayout()) {
       if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h + b.kh) {
-        if (e.pointerType === 'mouse') startGame(b.n);
-        else pointers.set(e.pointerId, { menu: b.n });   // startet beim Loslassen
+        if (e.pointerType === 'mouse') openSelect(b.n);
+        else pointers.set(e.pointerId, { menu: b.n });   // weiter beim Loslassen
+        return;
+      }
+    }
+    return;
+  }
+  if (gameState === 'select') {
+    const SL = selectLayout();
+    if (Math.hypot(x - SL.home.x, y - SL.home.y) < SL.home.r * 1.4) { goMenu(); return; }
+    const sb = SL.start;
+    if (x >= sb.x && x <= sb.x + sb.w && y >= sb.y && y <= sb.y + sb.h) { startGame(mode); return; }
+    for (const c of SL.cards) {
+      if (x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h) {
+        if (chosen[c.pl] !== c.sp) { chosen[c.pl] = c.sp; sfx.ping(); }
         return;
       }
     }
@@ -2240,9 +2824,9 @@ const endPointer = (e) => {
   if (a && e.type === 'pointerup') {
     if (a.fs) toggleFS();
     if (a.menu && gameState === 'menu') {
-      // auf Handy/Tablet beim Start gleich Vollbild + Querformat
+      // auf Handy/Tablet gleich Vollbild + Querformat
       if (touchMode && fsAvail && !isFS()) toggleFS();
-      startGame(a.menu);
+      openSelect(a.menu);
       return;
     }
   }
@@ -2326,8 +2910,9 @@ function update(dt) {
 function render() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   if (gameState === 'menu') { renderMenu(); return; }
+  if (gameState === 'select') { renderSelect(); return; }
   const birds = players.map(p => ({ depth: birdPose(p).depth, draw: () => drawPlayer(p) }));
-  drawWorld(viewport(), cam.x, birds);
+  drawWorld(viewport(), cam.x, birds, cam.y);
   drawOverlay();
   drawHUD();
   drawTrails();
@@ -2349,7 +2934,7 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Für Tests
-window.__game = { get players() { return players; }, get bugs() { return bugs; }, get goodies() { return goodies; }, get cam() { return cam; }, get state() { return gameState; }, level, startGame, LEVEL_LEN };
+window.__game = { get players() { return players; }, get bugs() { return bugs; }, get goodies() { return goodies; }, get cam() { return cam; }, get state() { return gameState; }, level, startGame, openSelect, chosen, SPECIES, LEVEL_LEN };
 </script>
 </body>
 </html>
