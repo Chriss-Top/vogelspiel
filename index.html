@@ -365,7 +365,11 @@ let cam = { x: 0, snap: true };
 let fade = 0;
 let T = 0;
 let allDoneT = 0;
-let touchMode = false;
+// Touch-Gerät (Tablet, Handy) gleich beim Laden erkennen, damit Knöpfe sofort da sind
+let touchMode = (navigator.maxTouchPoints || 0) > 0 &&
+  !!(window.matchMedia && (matchMedia('(pointer: coarse)').matches || matchMedia('(any-pointer: coarse)').matches));
+let hintsT = 0;             // Gesten-Anleitung (Sekunden, die sie noch sichtbar ist)
+const trails = [];          // Wisch-Spuren zum Anzeigen
 
 function makePlayer(id) {
   return {
@@ -1518,7 +1522,8 @@ function hudLayout() {
   let px1 = mode === 2 ? bars[1].x - 46 * hs - 40 * hs : hx - hr - 40 * hs;
   let py = hy, row2 = false;
   if (px1 - px0 < 220 * hs) { px0 = pad + 24 * hs; px1 = W - pad - 40 * hs; py = ey + eH + 38 * hs; row2 = true; }
-  return { hs, pad, eH, eW, hr, hx, hy, bars, px0, px1, py, row2 };
+  if (row2 && touchMode) px1 -= hr * 2.4;
+  return { hs, pad, eH, eW, hr, hx, hy, bars, px0, px1, py, row2, gx: hx, gy: hy + hr * 2.5 };
 }
 
 function touchZones() {
@@ -1701,7 +1706,21 @@ function drawHUD() {
   ctx.fillStyle = '#fff';
   ctx.fillRect(L.hx - 3 * u, L.hy + 3 * u, 6 * u, 8 * u);
 
+  // ---- Hilfe-Knopf (Gesten-Anleitung), nur auf Touch-Geräten ----
+  if (touchMode) {
+    C(L.gx, L.gy, L.hr, hintsT > 0 ? 'rgba(255,240,150,0.95)' : 'rgba(255,255,255,0.8)');
+    drawFingerTip(L.gx, L.gy, L.hr * 0.42, true);
+  }
+
   // ---- Touch-Knöpfe ----
+  if (touchMode && allDoneT === 0 && mode === 2) {
+    // dezente Linie: links spielt Rot, rechts Blau
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([10, 12]);
+    ctx.beginPath(); ctx.moveTo(W / 2, H * 0.45); ctx.lineTo(W / 2, H); ctx.stroke();
+    ctx.setLineDash([]);
+  }
   if (touchMode && allDoneT === 0) {
     for (const z of touchZones()) {
       const p = players[z.pl];
@@ -1721,6 +1740,122 @@ function drawHUD() {
       }
     }
   }
+}
+
+// Fingerspitze mit Berührungs-Kringeln
+function drawFingerTip(x, y, r, ripple) {
+  if (ripple) {
+    const k = (T * 1.5) % 1;
+    ctx.strokeStyle = 'rgba(61,127,196,' + (1 - k) * 0.8 + ')';
+    ctx.lineWidth = r * 0.25;
+    ctx.beginPath(); ctx.arc(x, y, r * (1 + k * 1.2), 0, TAU); ctx.stroke();
+  }
+  C(x, y, r, '#ffe0c2');
+  ctx.strokeStyle = '#3d7fc4';
+  ctx.lineWidth = r * 0.28;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.stroke();
+}
+
+function drawTrails() {
+  const now = performance.now();
+  const lists = [...trails];
+  for (const a of pointers.values()) if (a.trail) lists.push({ pts: a.trail, born: now, live: true });
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const t of lists) {
+    const age = t.live ? 0 : (now - t.born) / 400;
+    if (age >= 1 || t.pts.length < 2) continue;
+    ctx.strokeStyle = 'rgba(255,255,255,' + 0.7 * (1 - age) + ')';
+    ctx.lineWidth = 12 * (1 - age * 0.5);
+    ctx.beginPath();
+    for (const q of t.pts) ctx.lineTo(q[0], q[1]);
+    ctx.stroke();
+  }
+  for (let i = trails.length - 1; i >= 0; i--) if (now - trails[i].born > 400) trails.splice(i, 1);
+}
+
+// Bild-Anleitung für die Gesten (ohne Text)
+function drawHints() {
+  if (!touchMode || hintsT <= 0 || gameState !== 'play') return;
+  const alpha = Math.min(1, hintsT / 0.6);
+  const n = 5;
+  const cw = Math.min(150, (W - 40) / n - 12), ch = cw * 1.15, gap = 12;
+  const x0 = (W - (cw * n + gap * (n - 1))) / 2, y0 = Math.min(H * 0.28, H - ch - 140);
+  const cyc = (T % 2) / 2;                    // 0..1 Animation
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  for (let i = 0; i < n; i++) {
+    const x = x0 + i * (cw + gap), y = y0;
+    ctx.fillStyle = 'rgba(0,40,80,0.2)';
+    rr(x, y + 5, cw, ch, cw * 0.12); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    rr(x, y, cw, ch, cw * 0.12); ctx.fill();
+    const cx = x + cw / 2, gy = y + ch * 0.36, by = y + ch * 0.78;   // oben Geste, unten Wirkung
+    const fr = cw * 0.09, sw = cw * 0.28;
+    const trail = (pts) => {
+      ctx.strokeStyle = 'rgba(61,127,196,0.35)';
+      ctx.lineWidth = fr * 0.9;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (const q of pts) ctx.lineTo(q[0], q[1]);
+      ctx.stroke();
+    };
+    const bird = (o) => drawBird(cx, by, Object.assign({ pal: PAL[0], sc: cw / 260, yaw: 0, theta: 0.12 }, o));
+    if (i === 0) {
+      // halten -> steigen
+      drawFingerTip(cx, gy, fr, true);
+      bird({ theta: 0.25 + Math.sin(T * 16) * 0.85, pitch: 0.35 });
+      arrow(cx + cw * 0.3, by, -1, cw);
+    } else if (i === 1) {
+      // nach unten wischen -> Sturzflug
+      const yy = gy - sw * 0.6 + sw * 1.2 * cyc;
+      trail([[cx, gy - sw * 0.6], [cx, yy]]);
+      drawFingerTip(cx, yy, fr, false);
+      bird({ fold: 0.75, theta: 0.3, pitch: -0.7 });
+      arrow(cx + cw * 0.3, by, 1, cw);
+    } else if (i === 2) {
+      // zur Seite wischen -> Kreis fliegen
+      const dir = cyc < 0.5 ? 1 : -1, k = (cyc % 0.5) * 2;
+      const xx = cx - dir * sw + dir * 2 * sw * k;
+      trail([[cx - dir * sw, gy], [xx, gy]]);
+      drawFingerTip(xx, gy, fr, false);
+      bird({ yaw: TAU * cyc, roll: 0.45 });
+    } else if (i === 3) {
+      // Kreis malen -> Trick
+      const a = TAU * cyc - Math.PI / 2;
+      const pts = [];
+      for (let t = 0; t <= TAU * cyc; t += 0.2) pts.push([cx + Math.cos(t - Math.PI / 2) * sw * 0.7, gy + Math.sin(t - Math.PI / 2) * sw * 0.7]);
+      trail(pts);
+      drawFingerTip(cx + Math.cos(a) * sw * 0.7, gy + Math.sin(a) * sw * 0.7, fr, false);
+      bird({ pitch: TAU * cyc, theta: 0.2 });
+      drawGoodieIcon(0, cx + cw * 0.33, by - ch * 0.12, cw / 210, false);
+    } else {
+      // am Boden antippen -> picken
+      const tap = cyc % 0.5 < 0.2;
+      drawFingerTip(cx, gy, fr * (tap ? 0.85 : 1), tap);
+      bird({ fold: 1, theta: -1.2, legs: true, pitch: tap ? -0.8 : 0 });
+      for (const [dx, a] of [[0.22, 0.4], [0.3, -0.4], [0.36, 1]]) E(cx + cw * dx, by + cw * 0.13, cw * 0.025, cw * 0.016, '#c58a3a', a);
+      ctx.strokeStyle = '#5cbf4a'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x + cw * 0.12, by + cw * 0.16); ctx.lineTo(x + cw * 0.88, by + cw * 0.16); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+// kleiner Pfeil hoch (-1) oder runter (+1)
+function arrow(x, y, dir, cw) {
+  const s = cw / 150;
+  ctx.fillStyle = '#4cd964';
+  ctx.beginPath();
+  ctx.moveTo(x, y + dir * 16 * s);
+  ctx.lineTo(x - 9 * s, y - dir * 2 * s);
+  ctx.lineTo(x - 4 * s, y - dir * 2 * s);
+  ctx.lineTo(x - 4 * s, y - dir * 14 * s);
+  ctx.lineTo(x + 4 * s, y - dir * 14 * s);
+  ctx.lineTo(x + 4 * s, y - dir * 2 * s);
+  ctx.lineTo(x + 9 * s, y - dir * 2 * s);
+  ctx.closePath();
+  ctx.fill();
 }
 
 function drawOverlay() {
@@ -1926,6 +2061,7 @@ function startGame(n) {
   for (let i = 0; i < n; i++) players.push(makePlayer(i));
   resetLevel();
   fade = 0;
+  hintsT = touchMode ? 7 : 0;
   pointers.clear();
   tapped.clear();
   ptrTaps.length = 0;
@@ -1955,10 +2091,15 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; pointers.clear(); });
 
+// Touch und Maus. Außer den Knöpfen gibt es Gesten, überall auf dem Bildschirm:
+//   halten = flattern/steigen, nach unten wischen = Sturzflug,
+//   nach links/rechts wischen = Kreis (halten = weiterkreisen),
+//   Kreis malen = Trick, am Boden antippen = picken.
+const SWIPE = 36;           // Pixel, ab denen eine Bewegung ein Wischen ist
 cv.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   audio();
-  if (e.pointerType === 'touch') touchMode = true;
+  if (e.pointerType === 'touch' || e.pointerType === 'pen') touchMode = true;
   const x = e.clientX, y = e.clientY;
   mouseX = x; mouseY = y;
 
@@ -1971,28 +2112,92 @@ cv.addEventListener('pointerdown', (e) => {
 
   const L = hudLayout();
   if (Math.hypot(x - L.hx, y - L.hy) < L.hr * 1.4) { goMenu(); return; }
+  if (touchMode && Math.hypot(x - L.gx, y - L.gy) < L.hr * 1.4) { hintsT = hintsT > 0 ? 0 : 8; return; }
   if (allDoneT > 2.5) { startGame(mode); return; }
+  if (hintsT > 0 && hintsT < 4.5) hintsT = Math.min(hintsT, 0.6);   // Anleitung ausblenden, sobald gespielt wird
 
   const zone = touchZones().find(z => x >= z.x && x < z.x + z.w) || touchZones()[0];
-  let act = 'flap';
+  const p = players[zone.pl];
+  let btn = null;
   if (touchMode) {
-    for (const b of touchButtons(zone)) if (Math.hypot(x - b.x, y - b.y) < b.r * 1.2) act = b.act;
+    for (const b of touchButtons(zone)) if (Math.hypot(x - b.x, y - b.y) < b.r * 1.2) btn = b.act;
   }
-  pointers.set(e.pointerId, { pl: zone.pl, act });
-  ptrTaps.push({ pl: zone.pl, act });
+  if (btn) {
+    pointers.set(e.pointerId, { pl: zone.pl, act: btn });
+    ptrTaps.push({ pl: zone.pl, act: btn });
+  } else {
+    // Geste: in der Luft sofort flattern, am Boden erst abwarten (Tippen = picken)
+    const ground = p && p.state === 'ground';
+    const act = ground ? 'none' : 'flap';
+    pointers.set(e.pointerId, {
+      pl: zone.pl, act, gesture: true, ground,
+      x0: x, y0: y, t0: performance.now(), lx: x, ly: y, lastAng: null, angSum: 0, path: 0,
+      classified: false, trickDone: false, trail: [[x, y]]
+    });
+    if (act === 'flap') ptrTaps.push({ pl: zone.pl, act });
+  }
   try { cv.setPointerCapture(e.pointerId); } catch (_) {}
 });
-const endPointer = (e) => { pointers.delete(e.pointerId); };
+
+cv.addEventListener('pointermove', (e) => {
+  mouseX = e.clientX; mouseY = e.clientY;
+  const a = pointers.get(e.pointerId);
+  if (!a || !a.gesture) return;
+  const x = e.clientX, y = e.clientY;
+  a.trail.push([x, y]);
+  if (a.trail.length > 40) a.trail.shift();
+  // Wischrichtung bestimmen
+  const dx = x - a.x0, dy = y - a.y0;
+  if (!a.classified && Math.hypot(dx, dy) > SWIPE) {
+    a.classified = true;
+    if (Math.abs(dy) > Math.abs(dx)) a.act = dy > 0 ? 'dive' : 'flap';
+    else a.act = dx > 0 ? 'right' : 'left';
+    ptrTaps.push({ pl: a.pl, act: a.act });
+  }
+  // Kreis malen erkennen: Richtungsänderungen aufsummieren
+  const seg = Math.hypot(x - a.lx, y - a.ly);
+  if (seg >= 10) {
+    const ang = Math.atan2(y - a.ly, x - a.lx);
+    if (a.lastAng !== null) {
+      let d = ang - a.lastAng;
+      while (d > Math.PI) d -= TAU;
+      while (d < -Math.PI) d += TAU;
+      a.angSum += d;
+    }
+    a.lastAng = ang;
+    a.path += seg;
+    a.lx = x; a.ly = y;
+    if (!a.trickDone && Math.abs(a.angSum) > 1.6 * Math.PI && a.path > 150) {
+      a.trickDone = true;
+      a.act = 'none';
+      ptrTaps.push({ pl: a.pl, act: 'trick' });
+    }
+  }
+});
+
+const endPointer = (e) => {
+  const a = pointers.get(e.pointerId);
+  if (a && a.gesture) {
+    const short = performance.now() - a.t0 < 350;
+    // am Boden: kurzes Antippen = picken
+    if (!a.classified && short && players[a.pl] && players[a.pl].state === 'ground') ptrTaps.push({ pl: a.pl, act: 'peck' });
+    if (a.trail.length > 1) trails.push({ pts: a.trail, born: performance.now() });
+  }
+  pointers.delete(e.pointerId);
+};
 cv.addEventListener('pointerup', endPointer);
 cv.addEventListener('pointercancel', endPointer);
-cv.addEventListener('pointermove', (e) => { mouseX = e.clientX; mouseY = e.clientY; });
 cv.addEventListener('contextmenu', (e) => e.preventDefault());
 
 function gatherInput() {
   const k = new Proxy(keys, { get: (o, c) => !!o[c] || tapped.has(c) });
   const blank = () => ({ flap: false, left: false, right: false, dive: false, trick: false, peck: false });
   const ptr = [blank(), blank()];
-  for (const a of pointers.values()) ptr[a.pl][a.act] = true;
+  const now = performance.now();
+  for (const a of pointers.values()) {
+    if (a.gesture && a.act === 'none' && a.ground && !a.classified && !a.trickDone && now - a.t0 > 350) a.act = 'flap';
+    if (a.act !== 'none') ptr[a.pl][a.act] = true;
+  }
   for (const a of ptrTaps) ptr[a.pl][a.act] = true;
   ptrTaps.length = 0;
   if (mode === 1) {
@@ -2040,6 +2245,7 @@ function update(dt) {
   updateCam(dt);
   if (mode === 2) keepTogether();
   updateFx(dt);
+  if (hintsT > 0) hintsT -= dt;
   if (!fadeIn) fade = Math.max(0, fade - dt * 1.8);
   if (players.every(p => p.state === 'done')) {
     if (allDoneT === 0) startConfetti();
@@ -2054,6 +2260,8 @@ function render() {
   drawWorld(viewport(), cam.x, birds);
   drawOverlay();
   drawHUD();
+  drawTrails();
+  drawHints();
   if (allDoneT > 2.5) drawReplay();
 }
 
