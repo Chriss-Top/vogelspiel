@@ -78,6 +78,7 @@ const REST_RATE = 38;       // Energie pro Sekunde auf dem Baum
 const LOW_ENERGY = 25;      // darunter landet der Vogel am Boden statt abzustürzen
 const PECK_ENERGY = 8;      // Energie pro Picken
 const SUPER_TIME = 12;      // Sekunden unbegrenzte Energie (böser Schmetterling)
+const ROCKET_TIME = 12;     // Sekunden Raketenantrieb (kleine Rakete)
 const HARD_HIT = 30;        // Energieverlust durch harten Schmetterling
 
 const FONT = '"Comic Sans MS", "Chalkboard SE", "Trebuchet MS", "Arial Rounded MT Bold", sans-serif';
@@ -170,6 +171,8 @@ const sfx = {
   ping()  { tone(1500, 2200, 0.15, 'triangle', 0.08); },
   goodie(){ [784, 988, 1175, 1568].forEach((f, i) => tone(f, f * 1.02, 0.14, 'sine', 0.1, i * 0.06)); },
   trick() { tone(400, 1200, 0.5, 'triangle', 0.1); tone(600, 1800, 0.4, 'sine', 0.06, 0.15); },
+  rocket(){ tone(200, 1600, 0.5, 'sawtooth', 0.06); tone(400, 2400, 0.45, 'triangle', 0.08, 0.1); [784, 1175, 1568].forEach((f, i) => tone(f, f * 1.02, 0.12, 'sine', 0.08, 0.3 + i * 0.07)); },
+  whoosh(){ tone(160, 520, 0.3, 'sawtooth', 0.035); },
   win()   { [523, 659, 784, 1047].forEach((f, i) => tone(f, f * 1.01, 0.25, 'triangle', 0.13, i * 0.13)); }
 };
 
@@ -302,6 +305,14 @@ function makeBugs() {
   // harte Schmetterlinge: nicht essbar, ausweichen!
   for (let x = 2600; x < LEVEL_LEN - 400; x += 1300 + r2() * 1100) {
     arr.push({ hx: x, hy: 150 + r2() * (groundY(x) - 280), p: r2() * TAU, a: 0.5 + r2() * 0.4, b: 0.7 + r2() * 0.5, kind: 3, c: '#9aa4ad', alive: true, hit: 0 });
+  }
+  // kleine Raketen (selten) und goldene Raketen (ganz selten)
+  const r3 = rng(777);
+  for (let x = 2300; x < LEVEL_LEN - 800; x += 3600 + r3() * 1800) {
+    arr.push({ hx: x, hy: 140 + r3() * (groundY(x) - 300), p: r3() * TAU, a: 0.7 + r3() * 0.5, b: 0.9 + r3() * 0.5, kind: 5, c: '#ff4a4a', alive: true });
+  }
+  for (const x of [7800, 15600]) {
+    arr.push({ hx: x, hy: 130 + r3() * 90, p: r3() * TAU, a: 1, b: 1.3, kind: 6, c: '#ffcf2e', alive: true });
   }
   // Sternenstaub hoch oben: gibt Energie, wo es keine Insekten mehr gibt
   for (let x = 900; x < LEVEL_LEN - 300; x += 500 + r2() * 600) {
@@ -499,7 +510,7 @@ function makePlayer(id) {
     yaw: 0, z: 0, bank: 0, look: 1, turnLeft: 0, circDir: 0, wingT: 0, flapping: false, diving: false,
     bumpT: 0, doneT: 0, emptyFlash: 0, blink: 0,
     noLand: -1, prevFlap: true, prevTurn: 0, prevTrick: false, prevPeck: false, prevDive: false,
-    superT: 0, peckT: 0, pushed: 0,
+    superT: 0, peckT: 0, pushed: 0, rocketT: 0, rocketForever: false, thrust: false,
     tricks: [], trick: null,
     input: { flap: false, left: false, right: false, dive: false, trick: false, peck: false }
   };
@@ -537,6 +548,7 @@ function resetPlayer(p) {
   p.trick = null;
   p.superT = 0;
   p.peckT = 0;
+  p.rocketT = 0;          // die goldene Rakete (rocketForever) bleibt für das ganze Spiel
 }
 
 function resetLevel() {
@@ -594,6 +606,10 @@ function spawnFx(x, y, kind, c) {
     fx.push({ x, y, vx: (Math.random() - 0.5) * 160, vy: -120 - Math.random() * 120, g: 600, life: 0, max: 0.6, r: 4, c: '#c58a3a', seed: true });
     return;
   }
+  if (kind === 'smoke') {
+    fx.push({ x, y, vx: (Math.random() - 0.5) * 40, vy: (Math.random() - 0.5) * 40, life: 0, max: 0.7, r: 7 + Math.random() * 6, c: Math.random() < 0.5 ? 'rgba(255,170,60,0.9)' : 'rgba(230,230,235,0.9)', smoke: true });
+    return;
+  }
   if (kind === 'trail') {
     fx.push({ x, y, vx: 0, vy: 0, life: 0, max: 0.7, r: 7, c });
     return;
@@ -637,6 +653,9 @@ function updatePlayer(p, dt) {
   p.prevPeck = inp.peck;
   p.prevDive = inp.dive;
   if (p.superT > 0) { p.superT -= dt; p.energy = 100; }
+  if (p.rocketT > 0) p.rocketT -= dt;
+  const rocket = p.rocketForever || p.rocketT > 0;
+  p.thrust = false;
   if (p.pushed > 0) p.pushed -= dt;
   if (p.emptyFlash > 0) p.emptyFlash -= dt;
   if (p.blink > 0) p.blink -= dt;
@@ -669,9 +688,9 @@ function updatePlayer(p, dt) {
       for (let i = 0; i < 5; i++) spawnFx(p.x + 40 * facing(p), p.y + 20, 'seed');
       sfx.peck();
     }
-    if ((pressed && p.energy >= 15 && p.restT > 0.3) || (p.energy >= 100 && p.peckT <= 0)) {
+    if ((pressed && (p.energy >= 15 || rocket) && p.restT > 0.3) || (p.energy >= 100 && p.peckT <= 0)) {
       p.state = 'fly';
-      p.vy = -230;
+      p.vy = rocket ? -420 : -230;
       sfx.take();
     }
     return;
@@ -736,10 +755,18 @@ function updatePlayer(p, dt) {
   const space = clamp((alt - SPACE_ALT) / 800, 0, 1);   // im Weltall ist man fast schwerelos
   const sink = sp.sink * (1 - 0.6 * space);
 
-  const flapping = inp.flap && p.energy > 0;
-  const diving = inp.dive && !flapping;
-  if (inp.flap && p.energy <= 0) p.emptyFlash = 0.6;
-  if (flapping) {
+  const thrust = inp.flap && rocket;                  // Raketenantrieb: steil und schnell nach oben
+  const flapping = inp.flap && p.energy > 0 && !thrust;
+  const diving = inp.dive && !flapping && !thrust;
+  if (inp.flap && p.energy <= 0 && !rocket) p.emptyFlash = 0.6;
+  if (thrust && !p.prevThrust) sfx.whoosh();
+  p.prevThrust = thrust;
+  p.thrust = thrust;
+  if (thrust) {
+    p.vy -= 1500 * dt;
+    if (p.vy < -470) p.vy = -470;
+    if (Math.random() < dt * 40) spawnFx(p.x - 40 * Math.cos(p.yaw), p.y - 18, 'smoke');
+  } else if (flapping) {
     p.vy -= sp.acc * dt;
     if (p.vy < -sp.climb) p.vy = -sp.climb;
     if (p.superT <= 0) p.energy = Math.max(0, p.energy - sp.flapCost * dt);
@@ -764,7 +791,7 @@ function updatePlayer(p, dt) {
   // In der Thermik hilft der Wind ein wenig in die Mitte
   if (p.circDir && th.f > 0) p.x += (th.th.x - p.x) * 0.45 * dt;
 
-  p.x += sp.speed * (diving ? 1.15 : 1) * Math.cos(yaw) * dt;
+  p.x += sp.speed * (diving ? 1.15 : thrust ? 1.7 : 1) * Math.cos(yaw) * dt;
   p.y += p.vy * dt;
   if (p.x < 60) p.x = 60;
   if (p.y < TOP_Y) { p.y = TOP_Y; if (p.vy < 0) p.vy = 0; }
@@ -795,8 +822,17 @@ function catchFood(p) {
     if (!b.alive) continue;
     const q = bugPos(b);
     const dx = q.x - p.x, dy = q.y - p.y;
-    const rad = (b.kind === 2 ? 64 : b.kind === 3 ? 50 : 54) + (p.sp.size - 0.95) * 40;
+    const rad = (b.kind === 2 || b.kind === 6 ? 64 : b.kind === 3 ? 50 : 54) + (p.sp.size - 0.95) * 40;
     if (b.knock || dx * dx + dy * dy >= rad * rad) continue;
+    if (b.kind === 5 || b.kind === 6) {
+      // Rakete gefressen: Raketenantrieb (goldene: für immer)
+      b.alive = false;
+      if (b.kind === 6) p.rocketForever = true;
+      else p.rocketT = Math.max(p.rocketT, ROCKET_TIME);
+      for (let i = 0; i < 20; i++) spawnFx(q.x, q.y, 'burst', b.kind === 6 ? (i % 2 ? '#ffd21f' : RAINBOW[i % 6]) : (i % 2 ? '#ff4a4a' : '#ffb300'));
+      sfx.rocket();
+      continue;
+    }
     if (b.kind === 4) {
       // Sternenstaub
       b.alive = false;
@@ -1210,6 +1246,8 @@ function birdPose(p) {
     if (p.peckT > 0) pose.pitch = -0.95 * Math.sin(Math.PI * (1 - p.peckT / 0.2));
   } else if (p.state === 'perched' || p.state === 'bump' || (p.state === 'done' && !p.flapping)) {
     pose.fold = 1; pose.theta = -1.2; pose.legs = true;
+  } else if (p.thrust && p.state === 'fly') {
+    pose.fold = 0.55; pose.theta = 0.15;          // mit Raketenantrieb: Flügel nach hinten
   } else if (p.flapping) {
     pose.theta = 0.25 + Math.sin(p.wingT) * 0.85;
   } else if (p.diving) {
@@ -1254,6 +1292,17 @@ function drawPlayer(p) {
   if (p.blink > 0) pose.alpha = 0.45 + 0.55 * (Math.floor(T * 10) % 2);
   pose.dizzy = p.state === 'bump';
   drawBird(p.x, y, pose);
+  // Raketenantrieb: kleine Rakete auf dem Rücken
+  const hasRocket = p.rocketForever || p.rocketT > 0;
+  const rocketFade = !p.rocketForever && p.rocketT < 2 && Math.floor(T * 8) % 2;
+  if (hasRocket && !rocketFade && p.state !== 'done') {
+    const cy = Math.cos(pose.yaw), u = pose.sc / 0.95;
+    ctx.save();
+    ctx.translate(p.x - 14 * cy * u, y - 27 * u);
+    ctx.scale(cy >= 0 ? Math.max(0.25, cy) : Math.min(-0.25, cy), 1);
+    drawRocket(0, 0, 0.8 * u, -pose.pitch, p.rocketForever, p.thrust ? 2 : (p.state === 'fly' ? 0.5 : 0));
+    ctx.restore();
+  }
 
   if (p.state === 'bump') {
     for (let i = 0; i < 3; i++) {
@@ -1520,6 +1569,21 @@ function drawNest(front) {
 function drawBug(b) {
   if (b.kind === 2) { drawEvilBug(b); return; }
   if (b.kind === 4) { drawStarFood(b); return; }
+  if (b.kind === 5 || b.kind === 6) {
+    const q = bugPos(b);
+    const gold = b.kind === 6;
+    if (gold) {
+      C(q.x, q.y, 44, 'rgba(255,255,255,0.3)');
+      ctx.lineWidth = 5;
+      for (let i = 0; i < 6; i++) {
+        ctx.strokeStyle = RAINBOW[i];
+        ctx.beginPath(); ctx.arc(q.x, q.y, 41, -T * 2 + i * TAU / 6, -T * 2 + (i + 1) * TAU / 6 + 0.02); ctx.stroke();
+      }
+      for (let i = 0; i < 4; i++) { const a = T * 3 + i * TAU / 4; star(q.x + Math.cos(a) * 54, q.y + Math.sin(a) * 54, 6, '#fff7a0'); }
+    } else C(q.x, q.y, 32, 'rgba(255,255,255,0.3)');
+    drawRocket(q.x, q.y, gold ? 1.25 : 0.95, -0.7 + Math.sin(T * 2 + b.p) * 0.15, gold, 1);
+    return;
+  }
   if (b.kind === 3) { drawHardBug(b); return; }
   const q = bugPos(b);
   ctx.save();
@@ -1558,6 +1622,35 @@ function drawBug(b) {
     C(12, -1, 6, '#333');
     C(14, -3, 2, '#fff');
   }
+  ctx.restore();
+}
+
+// kleine Rakete, zeigt nach rechts (Winkel a), Flamme f (0..2)
+function drawRocket(x, y, s, a, gold, f) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(a);
+  ctx.scale(s, s);
+  // Flamme
+  const fl = (10 + Math.sin(T * 40) * 3) * f;
+  if (f > 0) {
+    ctx.fillStyle = gold ? RAINBOW[Math.floor(T * 14) % 6] : '#ffb300';
+    ctx.beginPath(); ctx.moveTo(-16, -7); ctx.lineTo(-16 - fl * 2.2, 0); ctx.lineTo(-16, 7); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = gold ? '#fff7a0' : '#ff5b2f';
+    ctx.beginPath(); ctx.moveTo(-16, -4); ctx.lineTo(-16 - fl * 1.2, 0); ctx.lineTo(-16, 4); ctx.closePath(); ctx.fill();
+  }
+  const main = gold ? '#ffcf2e' : '#f2f4f7', accent = gold ? '#ff9a1f' : '#ff4a4a';
+  // Flossen
+  ctx.fillStyle = accent;
+  ctx.beginPath(); ctx.moveTo(-8, -7); ctx.lineTo(-20, -17); ctx.lineTo(-17, -6); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-8, 7); ctx.lineTo(-20, 17); ctx.lineTo(-17, 6); ctx.closePath(); ctx.fill();
+  // Körper und Spitze
+  ctx.fillStyle = main;
+  ctx.beginPath(); ctx.moveTo(26, 0); ctx.quadraticCurveTo(12, -11, -17, -8); ctx.lineTo(-17, 8); ctx.quadraticCurveTo(12, 11, 26, 0); ctx.fill();
+  ctx.fillStyle = accent;
+  ctx.beginPath(); ctx.moveTo(26, 0); ctx.quadraticCurveTo(20, -6, 14, -8); ctx.lineTo(14, 8); ctx.quadraticCurveTo(20, 6, 26, 0); ctx.fill();
+  C(2, 0, 5, gold ? '#ffffff' : '#3e8cff');
+  C(1, -1.5, 1.8, 'rgba(255,255,255,0.8)');
   ctx.restore();
 }
 
@@ -1891,6 +1984,7 @@ function drawWorld(vp, camX, birds, camY) {
   for (const f of fx) {
     ctx.globalAlpha = 1 - f.life / f.max;
     if (f.seed) E(f.x, f.y, f.r, f.r * 0.6, f.c, f.life * 8);
+    else if (f.smoke) C(f.x, f.y, f.r * (1 + f.life * 2), f.c);
     else star(f.x, f.y, f.r, f.c);
   }
   ctx.globalAlpha = 1;
@@ -2061,6 +2155,18 @@ function drawEnergy(L, bar, p) {
   ctx.strokeStyle = flash ? '#ff3030' : (mode === 2 ? p.pal.ui : '#ffffff');
   ctx.lineWidth = (flash ? 5 : 3) * hs;
   rr(bar.x, bar.y, L.eW, L.eH, L.eH / 2); ctx.stroke();
+  // Raketenantrieb: Rakete am Ende der Leiste, darunter die restliche Zeit
+  if (p.rocketForever || p.rocketT > 0) {
+    const rx = bar.x + L.eW - 12 * hs, ry = bar.y + L.eH / 2;
+    C(rx, ry, L.eH * 0.75, 'rgba(255,255,255,0.92)');
+    if (p.rocketForever) for (let i = 0; i < 3; i++) { const a = T * 3 + i * TAU / 3; star(rx + Math.cos(a) * L.eH * 0.85, ry + Math.sin(a) * L.eH * 0.85, 4 * hs, RAINBOW[(i * 2 + Math.floor(T * 6)) % 6]); }
+    drawRocket(rx + 2 * hs, ry, 0.55 * hs, -0.6, p.rocketForever, p.thrust ? 1 : 0.4);
+    if (!p.rocketForever) {
+      ctx.fillStyle = '#ff6a3d';
+      rr(bar.x + 6 * hs, bar.y + L.eH + (p.superT > 0 ? 13 : 5) * hs, (L.eW - 12 * hs) * clamp(p.rocketT / ROCKET_TIME, 0, 1), 5 * hs, 2.5 * hs);
+      ctx.fill();
+    }
+  }
 }
 
 function drawHUD() {
